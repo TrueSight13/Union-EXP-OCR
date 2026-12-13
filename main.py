@@ -79,7 +79,7 @@ _STATUS_COLORS: dict[str, tuple[str, str]] = {
 }
 
 APP_DISPLAY_NAME: str = "Union EXP OCR"
-APP_VERSION: str = "1.0.1"
+APP_VERSION: str = "1.0.2"
 FPS_VALUES: list[int] = [60, 45, 30, 15]
 RESOLUTION_PRESETS: tuple[int, ...] = (2160, 1440, 1080, 720, 480)
 UNIFORM_CTRL_WIDTH: int = 104
@@ -429,6 +429,19 @@ def _apply_windows_dark_titlebar(hwnd: int) -> None:
         )
     except Exception:
         pass
+
+
+def _set_window_capture_exclusion(hwnd: int, exclude: bool) -> bool:
+    """Exclude this window from Monitor screen capture (WDA_EXCLUDEFROMCAPTURE) on Windows 10/11."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        # WDA_EXCLUDEFROMCAPTURE (0x11) makes the window invisible to BitBlt/mss/DXGI capture
+        # while remaining fully visible to the user, preventing black-screen / mirror feedback loops.
+        affinity = 0x00000011 if exclude else 0x00000000
+        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(hwnd), int(affinity)))
+    except Exception:
+        return False
 
 
 def _new_hidpi_pixmap(logical_size: int = 16) -> tuple[QPixmap, QPainter]:
@@ -2002,9 +2015,17 @@ class MainWindow(QMainWindow):
             return source.label
         return ""
 
+    def _sync_capture_exclusion(self) -> None:
+        """Exclude app window from screen capture in Monitor mode to prevent self-capture."""
+        if sys.platform != "win32":
+            return
+        exclude = isinstance(self._current_source, MonitorInfo)
+        _set_window_capture_exclusion(int(self.winId()), exclude)
+
     def _apply_source(self, source: MonitorInfo | WindowInfo | None) -> None:
         if source is None:
             self._current_source = None
+            self._sync_capture_exclusion()
             self._update_source_combo_tooltip()
             self._refresh_resolution_options()
             self._capture_thread.set_paused(True)
@@ -2021,6 +2042,7 @@ class MainWindow(QMainWindow):
 
         changed = self._source_key(self._current_source) != self._source_key(source)
         self._current_source = source
+        self._sync_capture_exclusion()
         self._update_source_combo_tooltip()
         if changed:
             self._refresh_resolution_options()
@@ -2271,6 +2293,7 @@ class MainWindow(QMainWindow):
     def _start_translation(self) -> None:
         if self._current_source is None:
             return
+        self._sync_capture_exclusion()
         self._capture_thread.set_paused(False)
         self._set_translating_state(True)
         self._set_status("scanning", "scanning")
@@ -2524,6 +2547,7 @@ class MainWindow(QMainWindow):
             self.preview_widget.set_banner_top_offset(0)
             self.preview_widget.set_banner_bottom_offset(0)
             self.showFullScreen()
+            self._sync_capture_exclusion()
             self._layout_fullscreen_decks()
             self._fs_poll_timer.start()
             self.preview_widget.set_fullscreen_state(True)
@@ -2549,6 +2573,7 @@ class MainWindow(QMainWindow):
                 self.showMaximized()
             else:
                 self.showNormal()
+            self._sync_capture_exclusion()
             self.preview_widget.set_fullscreen_state(False)
             self.fullscreen_btn.setText(self._tr("fullscreen_enter"))
             self.fullscreen_btn.setIcon(_make_fullscreen_icon(False))
@@ -2614,6 +2639,7 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if sys.platform == "win32":
             _apply_windows_dark_titlebar(int(self.winId()))
+            self._sync_capture_exclusion()
 
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.Type.WindowStateChange:

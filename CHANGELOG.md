@@ -4,6 +4,9 @@ Mọi thay đổi đáng chú ý của dự án được ghi nhận tại đây.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-13
+- Sửa lỗi chụp trùng chính cửa sổ ứng dụng (màn hình đen hoặc ảnh đóng băng vừa tạm dừng) khi chọn chế độ **Monitor** trên cùng màn hình và bấm `F` toàn màn hình rồi `Start`, bằng cách tự động bật `WDA_EXCLUDEFROMCAPTURE` trên Windows 10/11 khi ở chế độ `Monitor`.
+
 ## [1.0.1] - 2026-12-13
 - **Tối ưu hiệu năng chụp màn hình (`src/capture.py`):** Chuyển sang `mss.MSS()` (bỏ cảnh báo deprecated), loại bỏ bước sao chép thừa `bytes(raw.bgra)` và bổ sung nghỉ tối thiểu `4ms` chống quá tải 100% CPU ở độ phân giải 2K@60fps.
 - **Tối ưu hiệu năng lớp phủ AR (`src/overlay_widget.py`):** Bổ sung bộ đệm theo thời gian cho nền mờ Gaussian Blur (`_blurred_ts`) để tránh làm mờ lại trên mọi khung hình 60fps; dọn bỏ signal và biến không còn sử dụng.

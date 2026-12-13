@@ -1111,6 +1111,49 @@ class TestCoreWorkflow(unittest.TestCase):
             release_line_a.set()
             worker.stop()
 
+    def test_monitor_mode_enables_capture_exclusion(self) -> None:
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from main import MainWindow
+        from src.capture import MonitorInfo, WindowInfo
+
+        _app = QApplication.instance() or QApplication([])
+        mon = MonitorInfo(index=1, left=0, top=0, width=1920, height=1080, is_primary=True, label="Monitor 1")
+        wnd = WindowInfo(hwnd=12345, title="Game", width=1920, height=1080, label="Game", process_name="game.exe")
+
+        calls: list[bool] = []
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "config.json"
+            with (
+                patch("main.list_monitors", return_value=[mon]),
+                patch("main.list_windows", return_value=[wnd]),
+                patch.object(MainWindow, "_start_threads", return_value=None),
+                patch(
+                    "main._set_window_capture_exclusion",
+                    side_effect=lambda _hwnd, excl: calls.append(bool(excl)) or True,
+                ),
+            ):
+                win = MainWindow(config_path=cfg_path)
+                try:
+                    calls.clear()
+                    win._apply_source(mon)
+                    self.assertTrue(calls and calls[-1] is True)
+
+                    calls.clear()
+                    win._start_translation()
+                    self.assertTrue(calls and calls[-1] is True)
+
+                    calls.clear()
+                    win._apply_source(wnd)
+                    self.assertTrue(calls and calls[-1] is False)
+
+                    calls.clear()
+                    win._apply_source(None)
+                    self.assertTrue(calls and calls[-1] is False)
+                finally:
+                    win.close()
+
 
 if __name__ == "__main__":
     unittest.main()
