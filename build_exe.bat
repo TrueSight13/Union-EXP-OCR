@@ -30,7 +30,7 @@ if not exist "%PYINSTALLER_EXE%" (
     exit /b 1
 )
 
-set "APP_VER=1.0.2"
+set "APP_VER=1.0.3"
 for /f "delims=" %%V in ('%PYTHON_EXE% -c "import re; print(re.search(r'APP_VERSION[^=\n]*=\s*\x22([^\x22]+)\x22', open('main.py', encoding='utf-8').read()).group(1))"') do set "APP_VER=%%V"
 set "APP_NAME=Union EXP OCR v%APP_VER%"
 
@@ -112,6 +112,9 @@ echo   [3/5] Dong goi PyInstaller ...
     --exclude-module tkinter ^
     --exclude-module openpyxl ^
     --exclude-module et_xmlfile ^
+    --exclude-module deep_translator ^
+    --exclude-module bs4 ^
+    --exclude-module soupsieve ^
     main.py
 
 if errorlevel 1 (

@@ -1154,6 +1154,140 @@ class TestCoreWorkflow(unittest.TestCase):
                 finally:
                     win.close()
 
+    def test_window_process_name_and_preset_key(self) -> None:
+        from PyQt6.QtWidgets import QApplication, QWidget
+        from main import MainWindow
+        from src.capture import WindowInfo, _get_window_process_name
+
+        _app = QApplication.instance() or QApplication([])
+        widget = QWidget()
+        widget.resize(64, 64)
+        widget.show()
+        try:
+            proc_name = _get_window_process_name(int(widget.winId()))
+            self.assertTrue(proc_name.lower().endswith(".exe"))
+            self.assertEqual(_get_window_process_name(0), "")
+        finally:
+            widget.close()
+
+        yt_wnd = WindowInfo(
+            hwnd=123,
+            title="Cutscene - YouTube",
+            width=1920,
+            height=1080,
+            label="Cutscene - YouTube",
+            process_name="chrome.exe",
+        )
+        self.assertEqual(
+            MainWindow._preset_key_for_source(yt_wnd),
+            "window:chrome.exe:youtube",
+        )
+
+    def test_save_config_atomic_and_paused_clear_reload(self) -> None:
+        from unittest.mock import patch
+        from PyQt6.QtGui import QImage
+        from PyQt6.QtWidgets import QApplication
+        from main import MainWindow, load_config, save_config
+        from src.capture import MonitorInfo
+
+        _app = QApplication.instance() or QApplication([])
+        mon = MonitorInfo(
+            index=1,
+            left=0,
+            top=0,
+            width=1920,
+            height=1080,
+            is_primary=True,
+            label="Monitor 1",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "config.json"
+            save_config({"ui_lang": "vi", "font_size": 24}, config_path=cfg_path)
+            self.assertTrue(cfg_path.is_file())
+            self.assertEqual(list(Path(tmp_dir).glob("*.tmp")), [])
+            loaded = load_config(config_path=cfg_path)
+            self.assertEqual(loaded["ui_lang"], "vi")
+            self.assertEqual(loaded["font_size"], 24)
+
+            with (
+                patch("main.list_monitors", return_value=[mon]),
+                patch("main.list_windows", return_value=[]),
+                patch.object(MainWindow, "_start_threads", return_value=None),
+            ):
+                win = MainWindow(config_path=cfg_path)
+                try:
+                    win.preview_widget.update_frame(
+                        QImage(320, 240, QImage.Format.Format_RGB888),
+                        1920,
+                        1080,
+                    )
+                    win._apply_source(mon)
+                    win._region_presets["monitor:1"] = {
+                        "rois": [[0.1, 0.7, 0.8, 0.2]],
+                        "roi": [0.1, 0.7, 0.8, 0.2],
+                        "exclude_rois": [],
+                    }
+                    win._capture_thread.set_paused(False)
+                    win._on_quicksave_reload()
+                    self.assertTrue(win._capture_thread.is_paused())
+
+                    win._capture_thread.set_paused(False)
+                    win._on_clear_roi()
+                    self.assertTrue(win._capture_thread.is_paused())
+                finally:
+                    win.close()
+
+    def test_fuzzy_cache_blocks_negation_flip(self) -> None:
+        service = TranslatorService(persist_cache=False, fuzzy_threshold=0.90)
+        try:
+            pos = (
+                "You should activate the resonance beacon inside the ancient ruins right now."
+            )
+            neg = (
+                "You should not activate the resonance beacon inside the ancient ruins right now."
+            )
+            service._store_cache_entries("en", "vi", [(pos, "Ban nen kich hoat.")], "off")
+            self.assertEqual(
+                service._lookup_unlocked("en", "vi", pos, "off"),
+                "Ban nen kich hoat.",
+            )
+            self.assertIsNone(service._lookup_unlocked("en", "vi", neg, "off"))
+        finally:
+            service.close()
+
+    def test_split_batch_response_and_provider_429_failover(self) -> None:
+        from unittest.mock import patch
+        from src.translator import _BATCH_SEP, _ProviderRateLimitError, _split_batch_response
+
+        self.assertEqual(
+            _split_batch_response(f"Dong mot{_BATCH_SEP}Dong hai", 2, ["One", "Two"]),
+            ["Dong mot", "Dong hai"],
+        )
+        self.assertIsNone(_split_batch_response("Chi co mot dong", 2, ["One", "Two"]))
+        self.assertIsNone(
+            _split_batch_response("A ||| B", 2, ["Value A ||| B", "Second"])
+        )
+
+        service = TranslatorService(persist_cache=False, min_request_interval=0.0)
+        called_providers: list[str] = []
+
+        def fake_invoke(provider: str, texts: list[str], _src: str, _tgt: str) -> list[str]:
+            called_providers.append(provider)
+            if provider == "clients5":
+                raise _ProviderRateLimitError("429")
+            return [f"[{provider}] {t}" for t in texts]
+
+        with patch.object(service, "_invoke_provider_batch", side_effect=fake_invoke):
+            res = service._translate_remote_batch(["Hello"], "en", "vi")
+
+        self.assertEqual(res, ["[google_at] Hello"])
+        self.assertEqual(called_providers, ["clients5", "google_at"])
+
+        with patch.object(service._session, "close", wraps=service._session.close) as close_spy:
+            service.close()
+        close_spy.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

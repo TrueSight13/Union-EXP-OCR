@@ -18,7 +18,6 @@ _CJK_CHAR_RE = re.compile(
 _CAMEL_JOIN_RE = re.compile(r"(?<=[a-z])(?=[A-Z][a-z])")
 _PUNCT_SPACE_RE = re.compile(r"([,;!?])([A-Za-z])")
 _DOT_SPACE_RE = re.compile(r"([a-z]{2,})\.([A-Z][a-z])")
-_GLUED_LONG_ASCII_RE = re.compile(r"[A-Za-z]{13,}")
 
 _COMMON_EN_WORDS: frozenset[str] = frozenset(
     {
@@ -170,21 +169,6 @@ def _clean_ocr_text(text: str, protected_lower: set[str] | None = None) -> str:
     tokens = [_split_glued_english_token(tok, prot) for tok in clean.split(" ")]
     return " ".join(t for t in tokens if t)
 
-
-def _has_glued_latin(text: str, protected_lower: set[str]) -> bool:
-    """Return True when OCR text shows signs of missing English word spaces."""
-    if not text:
-        return False
-    for raw_tok in text.split():
-        core = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$", "", raw_tok)
-        if not core or core.casefold() in protected_lower:
-            continue
-        if _CAMEL_JOIN_RE.search(core):
-            return True
-        if _GLUED_LONG_ASCII_RE.search(core):
-            return True
-    return False
-
 # Position bands measured on in-game dialogue frames (fraction of full frame height).
 # Green band (character name) = 72.9%..78.5%, red band (dialogue) = 80.6%..99.8%.
 # The speaker band is widened upward because long (4-5 line) dialogues push the name up.
@@ -259,7 +243,7 @@ class TextBlock:
         return replace(self, x=self.x + dx, y=self.y + dy)
 
 
-def _is_rect_excluded(
+def is_rect_excluded(
     x1: int,
     y1: int,
     x2: int,
@@ -446,7 +430,7 @@ class OCREngine:
             bh = y2 - y1
             if bw < 2 or bh < 2:
                 continue
-            if exclude_rois and _is_rect_excluded(
+            if exclude_rois and is_rect_excluded(
                 x1, y1, x2, y2, x_offset, y_offset, exclude_rois
             ):
                 continue

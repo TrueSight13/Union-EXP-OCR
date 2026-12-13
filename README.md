@@ -25,12 +25,12 @@
 - **Giao diện song ngữ `EN` / `VI`** (mặc định `EN`).
 
 ### Công nghệ sử dụng
-- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `deep-translator`, SQLite, PyInstaller.
+- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `requests`, SQLite, PyInstaller.
 
 ### Cấu trúc thư mục
 ```text
 ├── main.py                  # Điểm khởi chạy & cửa sổ chính PyQt6
-├── src/                     # Các module lõi (capture, ocr_engine, translator, glossary, overlay_widget)
+├── src/                     # Các module lõi (capture, ocr_engine, translator, glossary, overlay_widget, selftest)
 ├── assets/                  # Biểu tượng ứng dụng
 ├── glossaries/              # Bộ lọc thuật ngữ mã hóa (.dat)
 ├── scripts/                 # Công cụ kiểm tra vệ sinh mã nguồn
@@ -80,7 +80,7 @@ python -m venv .venv
 - **Bilingual UI (`EN` / `VI`)** (defaults to `EN`).
 
 ### Tech Stack
-- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `deep-translator`, SQLite, PyInstaller.
+- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `requests`, SQLite, PyInstaller.
 
 ### Setup & Run from Source (Windows PowerShell)
 ```powershell

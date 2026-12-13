@@ -20,7 +20,6 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import cv2
-from deep_translator import GoogleTranslator
 import mss
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -29,7 +28,7 @@ from requests.adapters import HTTPAdapter
 
 from src.capture import MonitorInfo, WindowInfo, cap_stream_dimensions, grab_window_bgr
 from src.glossary import GlossaryManager
-from src.ocr_engine import OCREngine, TextBlock
+from src.ocr_engine import OCREngine, TextBlock, is_rect_excluded
 
 COMMON_LANGUAGES: list[tuple[str, str]] = [
     ("Tiếng Việt", "vi"),
@@ -52,12 +51,8 @@ SOURCE_LANGUAGES: list[tuple[str, str]] = [
 TARGET_LANGUAGES: list[tuple[str, str]] = list(COMMON_LANGUAGES)
 
 
-def should_skip_block(
-    text: str,
-    custom_ignore: list[str] | None = None,
-) -> bool:
+def should_skip_block(text: str) -> bool:
     """Return True only when text contains no alphanumeric/word characters."""
-    del custom_ignore
     s = " ".join((text or "").split())
     if not s:
         return True
@@ -65,75 +60,13 @@ def should_skip_block(
     return not stripped_word
 
 
-def protect_keywords(
-    text: str,
-    keywords: list[str],
-) -> tuple[str, list[tuple[str, str]]]:
-    """Replace player names / custom keywords with safe tokens before translation."""
-    if not text or not keywords:
-        return text, []
-
-    unique_kws: list[str] = []
-    seen_lower: set[str] = set()
-    for raw_kw in keywords:
-        kw = " ".join(raw_kw.split()).strip()
-        if not kw:
-            continue
-        low = kw.lower()
-        if low not in seen_lower:
-            seen_lower.add(low)
-            unique_kws.append(kw)
-
-    unique_kws.sort(key=len, reverse=True)
-    if not unique_kws:
-        return text, []
-
-    protected = text
-    mapping: list[tuple[str, str]] = []
-    token_idx = 0
-
-    for kw in unique_kws:
-        escaped = re.escape(kw)
-        if re.match(r"^[A-Za-z0-9_].*[A-Za-z0-9_]$", kw) or (
-            len(kw) == 1 and kw.isalnum()
-        ):
-            pattern = re.compile(
-                rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])",
-                re.IGNORECASE,
-            )
-        else:
-            pattern = re.compile(escaped, re.IGNORECASE)
-
-        def _repl(match: re.Match[str]) -> str:
-            nonlocal token_idx
-            token = f"ZXQ{token_idx}ZXQ"
-            token_idx += 1
-            mapping.append((token, match.group(0)))
-            return token
-
-        protected = pattern.sub(_repl, protected)
-
-    return protected, mapping
-
-
-def restore_keywords(text: str, mapping: list[tuple[str, str]]) -> str:
-    """Restore protected original player names / keywords after translation."""
-    if not text or not mapping:
-        return text
-    restored = text
-    for token, original in mapping:
-        restored = re.sub(
-            re.escape(token),
-            lambda _m, orig=original: orig,
-            restored,
-            flags=re.IGNORECASE,
-        )
-    return restored
-
-
 _BATCH_SEP = "\n\u2063|||\u2063\n"
 _BATCH_SPLIT_RE = re.compile(r"\u2063\s*\|\|\|\s*\u2063|\n\s*\|\|\|\s*\n")
 _NUM_SEQ_RE = re.compile(r"\d+")
+_NEGATION_RE = re.compile(
+    r"\b(?:not|no|never|neither|nor|none|nothing|nobody|nowhere|without|hardly|barely|cannot)\b|\b[a-z]+n['’]t\b",
+    re.IGNORECASE,
+)
 _CJK_KANA_HANGUL_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
 )
@@ -212,7 +145,6 @@ class TranslatorService:
         "clients5",
         "google_at",
         "google_gtx",
-        "deep_google",
     )
 
     def __init__(
@@ -322,19 +254,6 @@ class TranslatorService:
                         pass
         self._db_conn = None
         self._active_db_path = None
-
-    def set_glossary(self, glossary: GlossaryManager | None) -> None:
-        """Attach or replace the runtime GlossaryManager used for term protection."""
-        self._glossary = glossary
-
-    def set_translate_character_names(self, enabled: bool) -> None:
-        """Configure whether 'character' group terms map to Vietnamese or stay English."""
-        with self._lock:
-            self._translate_character_names = bool(enabled)
-
-    def translate_character_names(self) -> bool:
-        with self._lock:
-            return self._translate_character_names
 
     def glossary_version_hash(
         self,
@@ -458,45 +377,19 @@ class TranslatorService:
             return bool(cls.normalize_text(new_text))
         return cls.similarity_ratio(new_text, previous_text) < threshold
 
+    def set_translate_character_names(self, enabled: bool) -> None:
+        """Configure whether 'character' group terms map to Vietnamese or stay English."""
+        with self._lock:
+            self._translate_character_names = bool(enabled)
+
+    def translate_character_names(self) -> bool:
+        with self._lock:
+            return self._translate_character_names
+
     def cache_size(self) -> int:
         """Return current number of entries cached in hot RAM tier."""
         with self._lock:
             return len(self._cache)
-
-    def cache_dir_display(self) -> str:
-        """Return active persistent cache directory path, or empty string when RAM-only."""
-        with self._lock:
-            if self._db_conn is not None and self._active_db_path is not None:
-                return str(self._active_db_path.parent)
-            return ""
-
-    def cache_disk_bytes(self) -> int | None:
-        """Return total disk bytes occupied by SQLite DB, WAL, and SHM files, or None if RAM-only."""
-        with self._lock:
-            if self._db_conn is None or self._active_db_path is None:
-                return None
-            db_path = self._active_db_path
-
-        total_bytes = 0
-        for candidate in (str(db_path), f"{db_path}-wal", f"{db_path}-shm"):
-            try:
-                total_bytes += os.path.getsize(candidate)
-            except OSError:
-                pass
-        return total_bytes
-
-    def cache_size_display(self) -> str:
-        """Return human-readable disk size for persistent cache, or empty string if RAM-only."""
-        total = self.cache_disk_bytes()
-        if total is None:
-            return ""
-        if total < 1024:
-            return f"{total} B"
-        if total < 1024 * 1024:
-            kb = total / 1024.0
-            return f"{kb:.0f} KB" if total >= 100 * 1024 else f"{kb:.1f} KB"
-        mb = total / (1024.0 * 1024.0)
-        return f"{mb:.2f} MB"
 
     def db_count(self) -> int:
         """Return total number of entries stored in persistent SQLite tier."""
@@ -525,7 +418,11 @@ class TranslatorService:
                     pass
 
     def close(self) -> None:
-        """Flush pending timestamp updates, checkpoint WAL, and close SQLite connection."""
+        """Flush pending timestamp updates, checkpoint WAL, and close SQLite and HTTP resources."""
+        try:
+            self._session.close()
+        except Exception:
+            pass
         with self._lock:
             conn = self._db_conn
             if conn is None:
@@ -543,70 +440,6 @@ class TranslatorService:
                 except sqlite3.Error:
                     pass
                 self._db_conn = None
-
-    def _call_gtx_translator(
-        self,
-        text: str,
-        source_lang: str,
-        target_lang: str,
-    ) -> str:
-        """Primary Google Translate call via translate.googleapis.com (client=gtx)."""
-        try:
-            resp = self._session.post(
-                "https://translate.googleapis.com/translate_a/single",
-                params={
-                    "client": "gtx",
-                    "sl": source_lang,
-                    "tl": target_lang,
-                    "dt": "t",
-                },
-                data={"q": text},
-                timeout=self._http_timeout,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            if not data or not data[0]:
-                raise TranslationNetworkError("Phản hồi dịch rỗng")
-            translated = "".join(
-                seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]
-            )
-            return translated.strip()
-        except TranslationNetworkError:
-            raise
-        except Exception as exc:
-            raise TranslationNetworkError(str(exc)) from exc
-
-    def _call_google_translator(
-        self,
-        text: str,
-        source_lang: str,
-        target_lang: str,
-    ) -> str:
-        """Fallback GoogleTranslator call in a daemon thread bounded by timeout."""
-        result_holder: dict[str, object] = {}
-        done_event = threading.Event()
-
-        def _worker() -> None:
-            try:
-                translator = GoogleTranslator(source=source_lang, target=target_lang)
-                translated = translator.translate(text)
-                result_holder["value"] = translated if translated is not None else text
-            except Exception as exc:
-                result_holder["error"] = exc
-            finally:
-                done_event.set()
-
-        thread = threading.Thread(target=_worker, daemon=True)
-        thread.start()
-
-        if not done_event.wait(self._timeout_seconds):
-            raise TranslationNetworkError("Quá thời gian phản hồi dịch")
-
-        if "error" in result_holder:
-            err = result_holder["error"]
-            raise TranslationNetworkError(f"{type(err).__name__}: {err}")
-
-        return str(result_holder.get("value", text)).strip()
 
     def _pace_remote_request(self) -> None:
         """Enforce minimum spacing between consecutive outbound HTTP requests."""
@@ -702,26 +535,6 @@ class TranslatorService:
             raise _BatchMismatchError(f"{client_id} separator count mismatch")
         return parts
 
-    def _batch_deep_google(
-        self,
-        texts: list[str],
-        source_lang: str,
-        target_lang: str,
-    ) -> list[str]:
-        """Translate via deep_translator GoogleTranslator fallback with rate-limit detection."""
-        payload = texts[0] if len(texts) == 1 else _BATCH_SEP.join(texts)
-        try:
-            joined = self._call_google_translator(payload, source_lang, target_lang)
-        except TranslationNetworkError as exc:
-            msg = str(exc)
-            if "429" in msg or "TooManyRequests" in msg or "Too Many Requests" in msg:
-                raise _ProviderRateLimitError(msg) from exc
-            raise
-        parts = _split_batch_response(joined, len(texts), texts)
-        if parts is None:
-            raise _BatchMismatchError("deep_google separator count mismatch")
-        return parts
-
     def _invoke_provider_batch(
         self,
         provider: str,
@@ -747,8 +560,6 @@ class TranslatorService:
                 source_lang,
                 target_lang,
             )
-        if provider == "deep_google":
-            return self._batch_deep_google(texts, source_lang, target_lang)
         raise TranslationNetworkError(f"Unknown translation provider: {provider}")
 
     def _translate_remote_batch(
@@ -864,9 +675,7 @@ class TranslatorService:
                 return translated
 
         if self._max_fuzzy_scan > 0 and len(normalized) >= 8 and self._cache:
-            max_len_diff = max(
-                4, int(len(normalized) * (1.0 - self._fuzzy_threshold) * 2.0)
-            )
+            norm_negs = [m.lower() for m in _NEGATION_RE.findall(normalized)]
             for (k_gloss, k_src, k_tgt, k_norm), k_trans in itertools.islice(
                 reversed(self._cache.items()), self._max_fuzzy_scan
             ):
@@ -876,9 +685,11 @@ class TranslatorService:
                     or k_tgt != target_lang
                 ):
                     continue
-                if abs(len(k_norm) - len(normalized)) > max_len_diff:
+                if abs(len(k_norm) - len(normalized)) > 3:
                     continue
                 if _NUM_SEQ_RE.findall(normalized) != _NUM_SEQ_RE.findall(k_norm):
+                    continue
+                if [m.lower() for m in _NEGATION_RE.findall(k_norm)] != norm_negs:
                     continue
                 if SequenceMatcher(None, normalized, k_norm).ratio() >= self._fuzzy_threshold:
                     return k_trans
@@ -1288,12 +1099,10 @@ class TranslationWorker(QThread):
         self._exclude_rois: list[tuple[int, int, int, int]] = []
         self._source_lang = "auto"
         self._target_lang = "vi"
-        self._ignore_keywords: list[str] = []
         self._translate_speaker = False
         self._active = False
         self._running = False
         self._reset_requested = True
-        self._force_retranslate = False
         self._active_gen = 0
         self._frame_size: tuple[int, int] = (0, 0)
         self._max_stream_height: int | None = None
@@ -1321,9 +1130,6 @@ class TranslationWorker(QThread):
             self._reset_requested = True
             self._active_gen += 1
 
-    def set_monitor(self, monitor: MonitorInfo | None) -> None:
-        self.set_source(monitor)
-
     def set_rois(self, rois: list[tuple[int, int, int, int]]) -> None:
         with self._lock:
             self._rois = [
@@ -1333,9 +1139,6 @@ class TranslationWorker(QThread):
             ]
             self._reset_requested = True
             self._active_gen += 1
-
-    def set_roi(self, roi: tuple[int, int, int, int] | None) -> None:
-        self.set_rois([roi] if roi is not None else [])
 
     def set_exclude_rois(self, rois: list[tuple[int, int, int, int]]) -> None:
         with self._lock:
@@ -1354,14 +1157,6 @@ class TranslationWorker(QThread):
             self._reset_requested = True
             self._active_gen += 1
 
-    def set_ignore_keywords(self, keywords: list[str]) -> None:
-        with self._lock:
-            self._ignore_keywords = [
-                " ".join(k.split()).strip() for k in keywords if k.strip()
-            ]
-            self._reset_requested = True
-            self._active_gen += 1
-
     def set_translate_speaker(self, enabled: bool) -> None:
         with self._lock:
             self._translate_speaker = bool(enabled)
@@ -1376,13 +1171,6 @@ class TranslationWorker(QThread):
                 self._reset_requested = True
             else:
                 self._active_gen += 1
-
-    def request_retranslate(self) -> None:
-        """Force re-evaluation of current visible dialogue (e.g. after glossary sync/toggle)."""
-        with self._lock:
-            self._reset_requested = True
-            self._force_retranslate = True
-            self._active_gen += 1
 
     def stop(self) -> None:
         self._running = False
@@ -1472,55 +1260,56 @@ class TranslationWorker(QThread):
         return masked if masked is not None else roi_bgr
 
     @staticmethod
-    def _is_block_excluded(
-        blk: TextBlock,
-        rx: int,
-        ry: int,
-        exclude_rois: list[tuple[int, int, int, int]],
-    ) -> bool:
-        """Return True when a detected block lies inside any exclusion zone."""
-        if not exclude_rois:
-            return False
-        bx1 = rx + blk.x
-        by1 = ry + blk.y
-        bx2 = bx1 + blk.w
-        by2 = by1 + blk.h
-        cx = bx1 + blk.w / 2.0
-        cy = by1 + blk.h / 2.0
-        b_area = max(1.0, float(blk.w * blk.h))
-        for ex, ey, ew, eh in exclude_rois:
-            if ex <= cx <= ex + ew and ey <= cy <= ey + eh:
-                return True
-            ix1 = max(bx1, ex)
-            iy1 = max(by1, ey)
-            ix2 = min(bx2, ex + ew)
-            iy2 = min(by2, ey + eh)
-            if ix2 > ix1 and iy2 > iy1:
-                if (float(ix2 - ix1) * float(iy2 - iy1)) / b_area >= 0.35:
-                    return True
-        return False
+    def _prepare_translation_batch(
+        confirmed_blocks: list[TextBlock],
+        translate_speaker: bool,
+    ) -> tuple[list[TextBlock], list[str], list[int], list[int]]:
+        """Filter eligible blocks and pack dialogue/speaker inputs for batch translation."""
+        kept_blocks: list[TextBlock] = []
+        batch_inputs: list[str] = []
+        dialogue_indices: list[int] = []
+        speaker_indices: list[int] = []
+
+        for blk in confirmed_blocks:
+            if blk.role == "speaker":
+                if not translate_speaker:
+                    # Keep game's original speaker name untouched when toggle is OFF.
+                    continue
+                spk_src = (blk.speaker or blk.text).strip()
+                if should_skip_block(spk_src):
+                    continue
+                kept_blocks.append(blk)
+                dialogue_indices.append(-1)
+                speaker_indices.append(len(batch_inputs))
+                batch_inputs.append(spk_src)
+                continue
+
+            if should_skip_block(blk.text):
+                continue
+            dlg_src = blk.dialogue or blk.text
+            kept_blocks.append(blk)
+            dialogue_indices.append(len(batch_inputs))
+            batch_inputs.append(dlg_src)
+            speaker_indices.append(-1)
+
+        return kept_blocks, batch_inputs, dialogue_indices, speaker_indices
 
     @staticmethod
     def _build_translated_blocks(
         kept_blocks: list[TextBlock],
         batch_outputs: list[str],
-        dialogue_jobs: list[tuple[int, list[tuple[str, str]]]],
-        speaker_jobs: list[tuple[int, list[tuple[str, str]]]],
+        dialogue_indices: list[int],
+        speaker_indices: list[int],
         rx: int,
         ry: int,
     ) -> list[TextBlock]:
         translated_blocks: list[TextBlock] = []
         for idx, blk in enumerate(kept_blocks):
-            d_idx, d_map = dialogue_jobs[idx]
-            trans_dlg = (
-                restore_keywords(batch_outputs[d_idx], d_map) if d_idx >= 0 else ""
-            )
+            d_idx = dialogue_indices[idx]
+            trans_dlg = batch_outputs[d_idx] if d_idx >= 0 else ""
 
-            s_idx, s_map = speaker_jobs[idx]
-            if s_idx >= 0:
-                trans_spk = restore_keywords(batch_outputs[s_idx], s_map)
-            else:
-                trans_spk = blk.speaker
+            s_idx = speaker_indices[idx]
+            trans_spk = batch_outputs[s_idx] if s_idx >= 0 else blk.speaker
 
             shifted = blk.offset(rx, ry)
             translated_blocks.append(
@@ -1531,6 +1320,98 @@ class TranslationWorker(QThread):
                 )
             )
         return translated_blocks
+
+    def _grab_roi_bgr(
+        self,
+        sct: mss.MSS,
+        source: MonitorInfo | WindowInfo,
+        bbox: tuple[int, int, int, int],
+        max_stream_height: int | None,
+    ) -> tuple[np.ndarray | None, str | None]:
+        """Acquire BGR pixels for bbox via shared frame provider or direct fallback capture."""
+        rx, ry, rw, rh = bbox
+        try:
+            roi_bgr = (
+                self._frame_provider(source, bbox)
+                if self._frame_provider is not None
+                else None
+            )
+            if roi_bgr is not None:
+                return roi_bgr, None
+
+            if isinstance(source, MonitorInfo):
+                sw, sh = cap_stream_dimensions(
+                    source.width, source.height, max_height=max_stream_height
+                )
+                if (sw, sh) != (source.width, source.height) and sw > 0 and sh > 0:
+                    sx = source.width / float(sw)
+                    sy = source.height / float(sh)
+                    px = max(0, min(source.width - 1, int(round(rx * sx))))
+                    py = max(0, min(source.height - 1, int(round(ry * sy))))
+                    pw = max(1, min(source.width - px, int(round(rw * sx))))
+                    ph = max(1, min(source.height - py, int(round(rh * sy))))
+                    raw = sct.grab(source.roi_to_mss_dict(px, py, pw, ph))
+                    phys_bgr = np.ascontiguousarray(np.asarray(raw)[:, :, :3])
+                    return (
+                        cv2.resize(phys_bgr, (rw, rh), interpolation=cv2.INTER_AREA),
+                        None,
+                    )
+                raw = sct.grab(source.roi_to_mss_dict(rx, ry, rw, rh))
+                return np.ascontiguousarray(np.asarray(raw)[:, :, :3]), None
+
+            full_bgr = grab_window_bgr(source.hwnd, max_height=max_stream_height)
+            if full_bgr is None:
+                return None, "window_unavailable"
+            fh, fw = full_bgr.shape[:2]
+            cx = max(0, min(fw - 1, int(rx)))
+            cy = max(0, min(fh - 1, int(ry)))
+            cw = max(1, min(fw - cx, int(rw)))
+            ch = max(1, min(fh - cy, int(rh)))
+            return np.ascontiguousarray(full_bgr[cy : cy + ch, cx : cx + cw]), None
+        except Exception:
+            return None, "roi_error"
+
+    def _scan_rois(
+        self,
+        roi_bgr: np.ndarray,
+        bbox: tuple[int, int, int, int],
+        rois: list[tuple[int, int, int, int]],
+        exclude_rois: list[tuple[int, int, int, int]],
+        frame_h: int,
+    ) -> list[TextBlock]:
+        """Run OCR across all configured ROIs, filtering excluded blocks via shared geometry."""
+        bx, by, _bw, _bh = bbox
+        blocks: list[TextBlock] = []
+        b_h_img, b_w_img = roi_bgr.shape[:2]
+        for rx_i, ry_i, rw_i, rh_i in rois:
+            if len(rois) == 1 and (rx_i, ry_i, rw_i, rh_i) == bbox:
+                sub_bgr = roi_bgr
+            else:
+                lx1 = max(0, int(rx_i) - bx)
+                ly1 = max(0, int(ry_i) - by)
+                lx2 = min(b_w_img, lx1 + int(rw_i))
+                ly2 = min(b_h_img, ly1 + int(rh_i))
+                if lx2 <= lx1 or ly2 <= ly1:
+                    continue
+                sub_bgr = np.ascontiguousarray(roi_bgr[ly1:ly2, lx1:lx2])
+            sub_blocks = self._ocr_engine.detect_and_group(
+                sub_bgr,
+                frame_height=frame_h if frame_h > 0 else None,
+                y_offset=ry_i,
+                exclude_rois=exclude_rois,
+                x_offset=rx_i,
+            )
+            if exclude_rois and sub_blocks:
+                sub_blocks = [
+                    b
+                    for b in sub_blocks
+                    if not is_rect_excluded(
+                        b.x, b.y, b.x + b.w, b.y + b.h, rx_i, ry_i, exclude_rois
+                    )
+                ]
+            blocks.extend(b.offset(rx_i, ry_i) for b in sub_blocks)
+        blocks.sort(key=lambda b: (b.y, b.x))
+        return blocks
 
     def run(self) -> None:
         self._running = True
@@ -1549,12 +1430,11 @@ class TranslationWorker(QThread):
         last_config_sig: tuple[
             str,
             str,
-            tuple[str, ...],
             bool,
             tuple[tuple[int, int, int, int], ...],
             tuple[tuple[int, int, int, int], ...],
             str,
-        ] = ("", "", (), False, (), (), "")
+        ] = ("", "", False, (), (), "")
         last_status: tuple[str, str] = ("", "")
         retry_after = 0.0
         backoff_seconds = 0.6
@@ -1603,8 +1483,8 @@ class TranslationWorker(QThread):
                     job_gen,
                     batch_inputs,
                     kept_blocks,
-                    dialogue_jobs,
-                    speaker_jobs,
+                    dialogue_indices,
+                    speaker_indices,
                     job_rx,
                     job_ry,
                     job_src_lang,
@@ -1627,8 +1507,8 @@ class TranslationWorker(QThread):
                         translated_blocks = self._build_translated_blocks(
                             kept_blocks,
                             batch_outputs,
-                            dialogue_jobs,
-                            speaker_jobs,
+                            dialogue_indices,
+                            speaker_indices,
                             job_rx,
                             job_ry,
                         )
@@ -1669,12 +1549,9 @@ class TranslationWorker(QThread):
                         exclude_rois = list(self._exclude_rois)
                         src_lang = self._source_lang
                         tgt_lang = self._target_lang
-                        ignore_keywords = list(self._ignore_keywords)
                         translate_speaker = self._translate_speaker
                         reset_needed = self._reset_requested
                         self._reset_requested = False
-                        force_retrans = self._force_retranslate
-                        self._force_retranslate = False
                         frame_h = int(self._frame_size[1])
                         max_stream_height = self._max_stream_height
 
@@ -1686,7 +1563,6 @@ class TranslationWorker(QThread):
                     config_sig = (
                         src_lang,
                         tgt_lang,
-                        tuple(ignore_keywords),
                         translate_speaker,
                         tuple(rois),
                         tuple(exclude_rois),
@@ -1704,7 +1580,7 @@ class TranslationWorker(QThread):
                             retry_after = 0.0
                             backoff_seconds = 0.6
                             had_network_error = False
-                            if force_retrans or config_sig != last_config_sig:
+                            if config_sig != last_config_sig:
                                 last_dispatched_text = ""
 
                     if not active or source is None or not rois:
@@ -1721,7 +1597,6 @@ class TranslationWorker(QThread):
                         self._sleep_interruptible(0.06)
                         continue
                     bbox = (bx, by, bw, bh)
-                    rx, ry, rw, rh = bbox
                     if frame_h <= 0:
                         frame_h = int(
                             cap_stream_dimensions(
@@ -1729,69 +1604,11 @@ class TranslationWorker(QThread):
                             )[1]
                         )
 
-                    try:
-                        roi_bgr = (
-                            self._frame_provider(source, bbox)
-                            if self._frame_provider is not None
-                            else None
-                        )
-                        if roi_bgr is None:
-                            if isinstance(source, MonitorInfo):
-                                sw, sh = cap_stream_dimensions(
-                                    source.width,
-                                    source.height,
-                                    max_height=max_stream_height,
-                                )
-                                if (
-                                    (sw, sh) != (source.width, source.height)
-                                    and sw > 0
-                                    and sh > 0
-                                ):
-                                    import cv2 as _cv2
-
-                                    sx = source.width / float(sw)
-                                    sy = source.height / float(sh)
-                                    px = max(
-                                        0, min(source.width - 1, int(round(rx * sx)))
-                                    )
-                                    py = max(
-                                        0, min(source.height - 1, int(round(ry * sy)))
-                                    )
-                                    pw = max(
-                                        1, min(source.width - px, int(round(rw * sx)))
-                                    )
-                                    ph = max(
-                                        1, min(source.height - py, int(round(rh * sy)))
-                                    )
-                                    raw = sct.grab(source.roi_to_mss_dict(px, py, pw, ph))
-                                    phys_bgr = np.ascontiguousarray(np.asarray(raw)[:, :, :3])
-                                    roi_bgr = _cv2.resize(
-                                        phys_bgr,
-                                        (rw, rh),
-                                        interpolation=_cv2.INTER_AREA,
-                                    )
-                                else:
-                                    raw = sct.grab(source.roi_to_mss_dict(rx, ry, rw, rh))
-                                    # mss returns BGRA; slice to contiguous BGR for OpenCV & RapidOCR.
-                                    roi_bgr = np.ascontiguousarray(np.asarray(raw)[:, :, :3])
-                            else:
-                                full_bgr = grab_window_bgr(
-                                    source.hwnd, max_height=max_stream_height
-                                )
-                                if full_bgr is None:
-                                    emit_status("window_unavailable", "error")
-                                    self._sleep_interruptible(self._interval)
-                                    continue
-                                fh, fw = full_bgr.shape[:2]
-                                cx = max(0, min(fw - 1, int(rx)))
-                                cy = max(0, min(fh - 1, int(ry)))
-                                cw = max(1, min(fw - cx, int(rw)))
-                                ch = max(1, min(fh - cy, int(rh)))
-                                roi_bgr = np.ascontiguousarray(
-                                    full_bgr[cy : cy + ch, cx : cx + cw]
-                                )
-                    except Exception:
-                        emit_status("roi_error", "error")
+                    roi_bgr, grab_err = self._grab_roi_bgr(
+                        sct, source, bbox, max_stream_height
+                    )
+                    if roi_bgr is None:
+                        emit_status(grab_err or "roi_error", "error")
                         self._sleep_interruptible(self._interval)
                         continue
 
@@ -1839,9 +1656,6 @@ class TranslationWorker(QThread):
                             steady_heartbeat=self._steady_heartbeat,
                         )
 
-                    confirmed_blocks: list[TextBlock] | None = None
-                    confirmed_text = ""
-
                     if not should_scan:
                         with state_lock:
                             err_active = last_status[1] == "error"
@@ -1859,36 +1673,9 @@ class TranslationWorker(QThread):
                         if not is_http_busy():
                             emit_status("scanning", "scanning")
                         try:
-                            blocks = []
-                            b_h_img, b_w_img = roi_bgr.shape[:2]
-                            for rx_i, ry_i, rw_i, rh_i in rois:
-                                if len(rois) == 1 and (rx_i, ry_i, rw_i, rh_i) == bbox:
-                                    sub_bgr = roi_bgr
-                                else:
-                                    lx1 = max(0, int(rx_i) - bx)
-                                    ly1 = max(0, int(ry_i) - by)
-                                    lx2 = min(b_w_img, lx1 + int(rw_i))
-                                    ly2 = min(b_h_img, ly1 + int(rh_i))
-                                    if lx2 <= lx1 or ly2 <= ly1:
-                                        continue
-                                    sub_bgr = np.ascontiguousarray(roi_bgr[ly1:ly2, lx1:lx2])
-                                sub_blocks = self._ocr_engine.detect_and_group(
-                                    sub_bgr,
-                                    frame_height=frame_h if frame_h > 0 else None,
-                                    y_offset=ry_i,
-                                    exclude_rois=exclude_rois,
-                                    x_offset=rx_i,
-                                )
-                                if exclude_rois and sub_blocks:
-                                    sub_blocks = [
-                                        b
-                                        for b in sub_blocks
-                                        if not self._is_block_excluded(
-                                            b, rx_i, ry_i, exclude_rois
-                                        )
-                                    ]
-                                blocks.extend(b.offset(rx_i, ry_i) for b in sub_blocks)
-                            blocks.sort(key=lambda b: (b.y, b.x))
+                            blocks = self._scan_rois(
+                                roi_bgr, bbox, rois, exclude_rois, frame_h
+                            )
                         except Exception:
                             blocks = []
                     finally:
@@ -1968,145 +1755,111 @@ class TranslationWorker(QThread):
                         self._sleep_interruptible(max(0.02, self._interval - elapsed))
                         continue
 
-                    if confirmed_blocks is not None and confirmed_text:
-                        with state_lock:
-                            cur_retry_after = retry_after
-                            prev_ref_text = last_dispatched_text
-                            same_config = config_sig == last_config_sig
-                        if time.perf_counter() < cur_retry_after:
-                            pending_text = confirmed_text
-                            pending_blocks = confirmed_blocks
-                            if pending_since <= 0.0:
-                                pending_since = time.perf_counter()
-                            elapsed = time.perf_counter() - tick_start
-                            self._sleep_interruptible(max(0.02, self._interval - elapsed))
-                            continue
+                    with state_lock:
+                        cur_retry_after = retry_after
+                        prev_ref_text = last_dispatched_text
+                        same_config = config_sig == last_config_sig
+                    if time.perf_counter() < cur_retry_after:
+                        pending_text = confirmed_text
+                        pending_blocks = confirmed_blocks
+                        if pending_since <= 0.0:
+                            pending_since = time.perf_counter()
+                        elapsed = time.perf_counter() - tick_start
+                        self._sleep_interruptible(max(0.02, self._interval - elapsed))
+                        continue
 
-                        if not needs_new_translation(
-                            confirmed_text,
-                            prev_ref_text,
-                            same_config,
-                            similarity_threshold=0.94,
-                        ):
-                            if not is_http_busy():
-                                emit_status("active", "active")
+                    if not needs_new_translation(
+                        confirmed_text,
+                        prev_ref_text,
+                        same_config,
+                        similarity_threshold=0.94,
+                    ):
+                        if not is_http_busy():
+                            emit_status("active", "active")
+                    else:
+                        kept_blocks, batch_inputs, dialogue_indices, speaker_indices = (
+                            self._prepare_translation_batch(
+                                confirmed_blocks, translate_speaker
+                            )
+                        )
+
+                        if not kept_blocks:
+                            with self._lock:
+                                self._active_gen += 1
+                            with job_cond:
+                                latest_job = None
+                            clear_now = False
+                            with state_lock:
+                                if last_dispatched_text:
+                                    last_dispatched_text = ""
+                                    clear_now = True
+                                last_config_sig = config_sig
+                            if clear_now:
+                                self.overlay_updated.emit([])
+                            emit_status("active", "active")
                         else:
-                            kept_blocks: list[TextBlock] = []
-                            for blk in confirmed_blocks:
-                                if blk.role == "speaker":
-                                    if not translate_speaker:
-                                        # Keep game's original speaker name untouched when toggle is OFF.
-                                        continue
-                                    spk_text = (blk.speaker or blk.text).strip()
-                                    if should_skip_block(spk_text, ignore_keywords):
-                                        continue
-                                    kept_blocks.append(blk)
-                                    continue
-
-                                if should_skip_block(blk.text, ignore_keywords):
-                                    continue
-                                kept_blocks.append(blk)
-
-                            if not kept_blocks:
+                            # Cache-hit 0ms fast path (zero HTTP thread wakeups, zero 'translating' flicker).
+                            cached_outputs, all_hit = (
+                                self._translator.lookup_many_cached(
+                                    batch_inputs,
+                                    source_lang=src_lang,
+                                    target_lang=tgt_lang,
+                                    translate_character_names=translate_speaker,
+                                )
+                            )
+                            if all_hit:
                                 with self._lock:
+                                    if not self._active:
+                                        continue
                                     self._active_gen += 1
                                 with job_cond:
                                     latest_job = None
-                                clear_now = False
+                                translated_blocks = self._build_translated_blocks(
+                                    kept_blocks,
+                                    [str(x or "") for x in cached_outputs],
+                                    dialogue_indices,
+                                    speaker_indices,
+                                    0,
+                                    0,
+                                )
                                 with state_lock:
-                                    if last_dispatched_text:
-                                        last_dispatched_text = ""
-                                        clear_now = True
+                                    last_dispatched_text = confirmed_text
                                     last_config_sig = config_sig
-                                if clear_now:
-                                    self.overlay_updated.emit([])
+                                    had_network_error = False
+                                    retry_after = 0.0
+                                    backoff_seconds = 0.6
+                                self.overlay_updated.emit(translated_blocks)
                                 emit_status("active", "active")
                             else:
-                                batch_inputs: list[str] = []
-                                dialogue_jobs: list[tuple[int, list[tuple[str, str]]]] = []
-                                speaker_jobs: list[tuple[int, list[tuple[str, str]]]] = []
-
-                                for blk in kept_blocks:
-                                    if blk.role == "speaker":
-                                        dialogue_jobs.append((-1, []))
-                                        spk_src = blk.speaker or blk.text
-                                        prot_spk, spk_map = protect_keywords(
-                                            spk_src, ignore_keywords
-                                        )
-                                        speaker_jobs.append((len(batch_inputs), spk_map))
-                                        batch_inputs.append(prot_spk)
+                                with self._lock:
+                                    if not self._active:
                                         continue
+                                    self._active_gen += 1
+                                    job_gen = self._active_gen
 
-                                    dlg_src = blk.dialogue or blk.text
-                                    prot_dlg, dlg_map = protect_keywords(
-                                        dlg_src, ignore_keywords
-                                    )
-                                    dialogue_jobs.append((len(batch_inputs), dlg_map))
-                                    batch_inputs.append(prot_dlg)
-                                    speaker_jobs.append((-1, []))
+                                # Clear stale previous-sentence overlay immediately on a genuine scene/line switch.
+                                if is_major_dialogue_change(confirmed_text, prev_ref_text):
+                                    self.overlay_updated.emit([])
 
-                                # Cache-hit 0ms fast path (zero HTTP thread wakeups, zero 'translating' flicker).
-                                cached_outputs, all_hit = (
-                                    self._translator.lookup_many_cached(
+                                with state_lock:
+                                    last_dispatched_text = confirmed_text
+                                    last_config_sig = config_sig
+
+                                emit_status("translating", "translating")
+                                with job_cond:
+                                    latest_job = (
+                                        job_gen,
                                         batch_inputs,
-                                        source_lang=src_lang,
-                                        target_lang=tgt_lang,
-                                        translate_character_names=translate_speaker,
-                                    )
-                                )
-                                if all_hit:
-                                    with self._lock:
-                                        if not self._active:
-                                            continue
-                                        self._active_gen += 1
-                                    with job_cond:
-                                        latest_job = None
-                                    translated_blocks = self._build_translated_blocks(
                                         kept_blocks,
-                                        [str(x or "") for x in cached_outputs],
-                                        dialogue_jobs,
-                                        speaker_jobs,
+                                        dialogue_indices,
+                                        speaker_indices,
                                         0,
                                         0,
+                                        src_lang,
+                                        tgt_lang,
+                                        translate_speaker,
                                     )
-                                    with state_lock:
-                                        last_dispatched_text = confirmed_text
-                                        last_config_sig = config_sig
-                                        had_network_error = False
-                                        retry_after = 0.0
-                                        backoff_seconds = 0.6
-                                    self.overlay_updated.emit(translated_blocks)
-                                    emit_status("active", "active")
-                                else:
-                                    with self._lock:
-                                        if not self._active:
-                                            continue
-                                        self._active_gen += 1
-                                        job_gen = self._active_gen
-
-                                    # Clear stale previous-sentence overlay immediately on a genuine scene/line switch.
-                                    if is_major_dialogue_change(confirmed_text, prev_ref_text):
-                                        self.overlay_updated.emit([])
-
-                                    with state_lock:
-                                        last_dispatched_text = confirmed_text
-                                        last_config_sig = config_sig
-
-                                    emit_status("translating", "translating")
-                                    with job_cond:
-                                        latest_job = (
-                                            job_gen,
-                                            batch_inputs,
-                                            kept_blocks,
-                                            dialogue_jobs,
-                                            speaker_jobs,
-                                            0,
-                                            0,
-                                            src_lang,
-                                            tgt_lang,
-                                            translate_speaker,
-                                        )
-                                        job_cond.notify()
+                                    job_cond.notify()
 
                     elapsed = time.perf_counter() - tick_start
                     self._sleep_interruptible(max(0.02, self._interval - elapsed))

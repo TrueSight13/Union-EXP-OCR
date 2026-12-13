@@ -418,10 +418,6 @@ class LivePreviewWidget(QWidget):
         self._src_w = max(0, int(src_w))
         self._src_h = max(0, int(src_h))
 
-    @property
-    def _roi_monitor(self) -> tuple[int, int, int, int] | None:
-        return self._rois_monitor[0] if self._rois_monitor else None
-
     def get_rois(self) -> list[tuple[int, int, int, int]]:
         return list(self._rois_monitor)
 
@@ -464,14 +460,6 @@ class LivePreviewWidget(QWidget):
         self.update()
         if emit_signal:
             self.rois_changed.emit(list(self._rois_monitor))
-
-    def set_roi(
-        self,
-        roi: tuple[int, int, int, int] | None,
-        emit_signal: bool = True,
-    ) -> None:
-        """Set a single ROI or clear all ROIs in monitor physical pixels."""
-        self.set_rois([roi] if roi is not None else [], emit_signal=emit_signal)
 
     def remove_roi_at(self, index: int, emit_signal: bool = True) -> None:
         """Remove a specific custom translation ROI by index."""
@@ -631,9 +619,6 @@ class LivePreviewWidget(QWidget):
         self.update()
         if emit_signal:
             self.rois_changed.emit([])
-
-    def get_roi(self) -> tuple[int, int, int, int] | None:
-        return self._rois_monitor[0] if self._rois_monitor else None
 
     def show_banner(self, message: str, duration_ms: int = 3000) -> None:
         """Display a brief non-blocking reminder inside the preview area."""

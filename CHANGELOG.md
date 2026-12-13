@@ -4,6 +4,18 @@ Mọi thay đổi đáng chú ý của dự án được ghi nhận tại đây.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-14
+- **Sửa lỗi đúng đắn & ổn định (`capture.py`, `main.py`, `translator.py`):**
+  - Khôi phục hàm `_get_window_process_name()` trong `src/capture.py` (gỡ 3 định nghĩa trùng lặp bị lỗi cú pháp) giúp nhận diện đúng tên file `.exe` của cửa sổ đích cho preset theo ứng dụng (`window:<proc>:<title>`).
+  - Ghi `config.json` an toàn theo cơ chế nguyên tử (`.tmp` + `os.replace()`) tránh hỏng file cấu hình khi mất điện/tắt app đột ngột.
+  - Giữ đúng trạng thái **Tạm dừng** khi nhấn **Xóa ROI** hoặc nạp lại **Quicksave (`Q`)** mà không tự bật quét ngoài ý muốn.
+  - Chặn khớp nhầm bản dịch khi đổi từ phủ định (`not`, `never`, `no`, `n't`, `without`...) hoặc lệch độ dài quá `3` ký tự trong bộ nhớ đệm fuzzy cache.
+  - Siết chặt tách kết quả batch dịch (`_split_batch_response`) bằng dấu phân cách và chỉ số từng dòng, fallback dịch đơn khi câu gốc chứa `|||` hoặc trả thiếu dòng, đồng thời xoay vòng provider khi gặp HTTP `429` / rate limit.
+- **Gọn hóa, kiến trúc & hiệu năng:**
+  - Gỡ bỏ hoàn toàn phụ thuộc `deep-translator` (cùng `beautifulsoup4`/`soupsieve`) và các phương thức/tùy chọn dư thừa không còn dùng (`protect_keywords`, `ignore_keywords`, dead aliases/properties); gộp dùng chung `is_rect_excluded` từ `src/ocr_engine.py`.
+  - Tách quy trình `--self-test` từ `main.py` sang `src/selftest.py`.
+  - Đóng `requests.Session` khi dừng `TranslatorService.close()` và truyền `memoryview` trước khi thu nhỏ khung hình BGRA trong `grab_window_bgra_ex()`.
+
 ## [1.0.2] - 2026-12-13
 - Sửa lỗi chụp trùng chính cửa sổ ứng dụng (màn hình đen hoặc ảnh đóng băng vừa tạm dừng) khi chọn chế độ **Monitor** trên cùng màn hình và bấm `F` toàn màn hình rồi `Start`, bằng cách tự động bật `WDA_EXCLUDEFROMCAPTURE` trên Windows 10/11 khi ở chế độ `Monitor`.
 

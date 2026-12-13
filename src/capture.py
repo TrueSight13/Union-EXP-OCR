@@ -43,16 +43,16 @@ def cap_stream_dimensions(
 
 
 def _downscale_bgra_if_needed(
-    bgra_bytes: bytes,
+    bgra_buf: bytes | bytearray | memoryview,
     w: int,
     h: int,
     max_height: int | None = None,
 ) -> tuple[bytes, int, int]:
-    """Downscale raw BGRA frame bytes smoothly with INTER_LINEAR when exceeding max_height."""
+    """Downscale raw BGRA frame buffer smoothly with INTER_LINEAR when exceeding max_height."""
     target_w, target_h = cap_stream_dimensions(w, h, max_height=max_height)
     if w <= 0 or h <= 0 or (target_w == w and target_h == h):
-        return bgra_bytes, w, h
-    arr = np.frombuffer(bgra_bytes, dtype=np.uint8).reshape((h, w, 4))
+        return (bgra_buf if isinstance(bgra_buf, bytes) else bytes(bgra_buf)), w, h
+    arr = np.frombuffer(bgra_buf, dtype=np.uint8).reshape((h, w, 4))
     resized = cv2.resize(arr, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
     return resized.tobytes(), target_w, target_h
 
@@ -165,68 +165,14 @@ def _get_window_process_name(hwnd: int) -> str:
     """Return lowercase executable basename (e.g. 'chrome.exe') for a Win32 window handle."""
     if sys.platform != "win32":
         return ""
-
-
-def _is_window_process_elevated_blocked(hwnd: int) -> bool:
-    """Return True when the target window's process blocks inspection (UIPI / Admin)."""
-    if sys.platform != "win32":
-        return False
-    pid = wintypes.DWORD(0)
-    _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value:
-        return False
-    ctypes.set_last_error(0)
-    # PROCESS_QUERY_INFORMATION = 0x0400
-    hproc = _KERNEL32.OpenProcess(0x0400, False, pid.value)
-    err = ctypes.get_last_error()
-    if hproc:
-        _KERNEL32.CloseHandle(hproc)
-        return False
-    return err == 5  # ERROR_ACCESS_DENIED
     pid = wintypes.DWORD(0)
     _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     if not pid.value:
         return ""
-
-
-def _is_window_process_elevated_blocked(hwnd: int) -> bool:
-    """Return True when the target window's process blocks inspection (UIPI / Admin)."""
-    if sys.platform != "win32":
-        return False
-    pid = wintypes.DWORD(0)
-    _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value:
-        return False
-    ctypes.set_last_error(0)
-    # PROCESS_QUERY_INFORMATION = 0x0400
-    hproc = _KERNEL32.OpenProcess(0x0400, False, pid.value)
-    err = ctypes.get_last_error()
-    if hproc:
-        _KERNEL32.CloseHandle(hproc)
-        return False
-    return err == 5  # ERROR_ACCESS_DENIED
     # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     hproc = _KERNEL32.OpenProcess(0x1000, False, pid.value)
     if not hproc:
         return ""
-
-
-def _is_window_process_elevated_blocked(hwnd: int) -> bool:
-    """Return True when the target window's process blocks inspection (UIPI / Admin)."""
-    if sys.platform != "win32":
-        return False
-    pid = wintypes.DWORD(0)
-    _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    if not pid.value:
-        return False
-    ctypes.set_last_error(0)
-    # PROCESS_QUERY_INFORMATION = 0x0400
-    hproc = _KERNEL32.OpenProcess(0x0400, False, pid.value)
-    err = ctypes.get_last_error()
-    if hproc:
-        _KERNEL32.CloseHandle(hproc)
-        return False
-    return err == 5  # ERROR_ACCESS_DENIED
     try:
         buf = ctypes.create_unicode_buffer(1024)
         size = wintypes.DWORD(1024)
@@ -568,7 +514,7 @@ def grab_window_bgra_ex(
                 hdc_mem, hbmp, 0, h, buf, ctypes.byref(bmi), 0
             )
             if copied:
-                return _downscale_bgra_if_needed(bytes(buf), w, h, max_height=max_height), ""
+                return _downscale_bgra_if_needed(memoryview(buf), w, h, max_height=max_height), ""
     finally:
         if old_obj and hdc_mem:
             _GDI32.SelectObject(hdc_mem, old_obj)
@@ -641,8 +587,6 @@ class ScreenCaptureThread(QThread):
             self._source = source
             self._frame_pending = False
             self._latest_frame = None
-
-    set_monitor = set_source
 
     def get_latest_roi_bgr(
         self,

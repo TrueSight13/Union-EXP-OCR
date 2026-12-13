@@ -16,7 +16,6 @@ import threading
 import zlib
 import requests
 
-DEFAULT_GLOSSARY_DRIVE_URL: str = ""
 ZIP_MAGIC: bytes = b"PK\x03\x04"
 ENCRYPTED_GLOSSARY_MAGIC: bytes = b"LTG1"
 _GLOSSARY_NONCE_LEN: int = 16
