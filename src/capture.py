@@ -391,7 +391,7 @@ def list_monitors() -> list[MonitorInfo]:
     primary_rects = _get_win32_primary_rects()
     monitors: list[MonitorInfo] = []
 
-    with mss.mss() as sct:
+    with mss.MSS() as sct:
         # sct.monitors[0] is the combined virtual desktop; 1..N are individual displays.
         for idx, mon in enumerate(sct.monitors[1:], start=1):
             left = int(mon["left"])
@@ -716,7 +716,7 @@ class ScreenCaptureThread(QThread):
         self._running = True
         last_error_msg = ""
 
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             while self._running:
                 tick_start = time.perf_counter()
 
@@ -739,7 +739,7 @@ class ScreenCaptureThread(QThread):
                     if isinstance(source, MonitorInfo):
                         raw = sct.grab(source.to_mss_dict())
                         bgra_bytes, w, h = _downscale_bgra_if_needed(
-                            bytes(raw.bgra), raw.width, raw.height, max_height=max_height
+                            raw.bgra, raw.width, raw.height, max_height=max_height
                         )
                         # Copy immediately because raw.bgra is backed by mss's reusable buffer.
                         qimg = QImage(
@@ -790,5 +790,5 @@ class ScreenCaptureThread(QThread):
 
                 elapsed = time.perf_counter() - tick_start
                 sleep_time = frame_interval - elapsed
-                if sleep_time > 0:
-                    time.sleep(sleep_time)
+                # Yield briefly even when capture exceeds frame budget (e.g. 2K@60fps) to avoid 100% spin.
+                time.sleep(sleep_time if sleep_time > 0.004 else 0.004)

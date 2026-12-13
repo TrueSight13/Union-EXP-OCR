@@ -1228,9 +1228,9 @@ def decide_ocr_scan(
     has_active_text: bool,
     retry_due: bool,
     fast_interval: float = 0.12,
-    idle_heartbeat: float = 0.24,
-    steady_min_interval: float = 0.18,
-    steady_heartbeat: float = 0.28,
+    idle_heartbeat: float = 0.30,
+    steady_min_interval: float = 0.28,
+    steady_heartbeat: float = 0.40,
 ) -> bool:
     """Adaptive Story/Cutscene scan scheduler preventing drift blindness and stale overlays."""
     if not has_anchor:
@@ -1259,14 +1259,13 @@ class TranslationWorker(QThread):
         ocr_engine: OCREngine | None = None,
         translator: TranslatorService | None = None,
         interval_seconds: float = 0.08,
-        confirm_delay_seconds: float = 0.08,
         frame_provider=None,
         parent=None,
         *,
         fast_interval: float = 0.12,
-        idle_heartbeat: float = 0.24,
-        steady_min_interval: float = 0.18,
-        steady_heartbeat: float = 0.28,
+        idle_heartbeat: float = 0.30,
+        steady_min_interval: float = 0.28,
+        steady_heartbeat: float = 0.40,
         max_pending_seconds: float = 0.28,
     ) -> None:
         super().__init__(parent)
@@ -1275,7 +1274,6 @@ class TranslationWorker(QThread):
             max_cache_size=1000, timeout_seconds=5.0, min_request_interval=0.08
         )
         self._interval = max(0.04, float(interval_seconds))
-        self._confirm_delay = max(0.04, float(confirm_delay_seconds))
         self._fast_interval = max(0.06, float(fast_interval))
         self._idle_heartbeat = max(self._fast_interval, float(idle_heartbeat))
         self._steady_min_interval = max(0.08, float(steady_min_interval))
@@ -1561,11 +1559,18 @@ class TranslationWorker(QThread):
         retry_after = 0.0
         backoff_seconds = 0.6
         had_network_error = False
-        in_flight_jobs = 0
+        http_busy = False
 
         job_cond = threading.Condition()
         latest_job: tuple | None = None
         http_stop = False
+
+        def is_http_busy() -> bool:
+            with job_cond:
+                if latest_job is not None:
+                    return True
+                with state_lock:
+                    return http_busy
 
         def emit_status(code: str, kind: str) -> None:
             nonlocal last_status
@@ -1582,13 +1587,15 @@ class TranslationWorker(QThread):
                 return self._active and job_gen == self._active_gen
 
         def _http_loop() -> None:
-            nonlocal latest_job, retry_after, backoff_seconds, last_dispatched_text, in_flight_jobs, had_network_error
+            nonlocal latest_job, retry_after, backoff_seconds, last_dispatched_text, http_busy, had_network_error
             while True:
                 with job_cond:
                     while latest_job is None and not http_stop:
                         job_cond.wait(timeout=0.5)
                     if http_stop:
                         return
+                    with state_lock:
+                        http_busy = True
                     job = latest_job
                     latest_job = None
 
@@ -1643,7 +1650,7 @@ class TranslationWorker(QThread):
                         emit_status("network_error", "error")
                 finally:
                     with state_lock:
-                        in_flight_jobs = max(0, in_flight_jobs - 1)
+                        http_busy = False
 
         http_thread = threading.Thread(
             target=_http_loop, name="TranslateHTTP", daemon=True
@@ -1651,7 +1658,7 @@ class TranslationWorker(QThread):
         http_thread.start()
 
         try:
-            with mss.mss() as sct:
+            with mss.MSS() as sct:
                 while self._running:
                     tick_start = time.perf_counter()
 
@@ -1795,34 +1802,42 @@ class TranslationWorker(QThread):
                     now_ts = time.perf_counter()
                     with state_lock:
                         cur_retry_after = retry_after
-                        cur_in_flight = in_flight_jobs
+                        is_net_err = had_network_error
                         has_active_text = bool(last_dispatched_text)
-                        retry_due = had_network_error and now_ts >= cur_retry_after
+                        retry_due = is_net_err and now_ts >= cur_retry_after
+                        waiting_retry_backoff = (
+                            is_net_err
+                            and now_ts < cur_retry_after
+                            and bool(pending_blocks)
+                        )
 
-                    has_anchor = (
-                        anchor_gray is not None and anchor_gray.shape == curr_gray.shape
-                    )
-                    frame_changed = (
-                        True
-                        if not has_anchor
-                        else self._is_frame_changed(anchor_gray, curr_gray)
-                    )
-                    since_last_ocr = (
-                        (now_ts - last_ocr_ts) if last_ocr_ts > 0.0 else 999.0
-                    )
-                    should_scan = decide_ocr_scan(
-                        has_anchor=has_anchor,
-                        frame_changed_from_anchor=frame_changed,
-                        since_last_ocr=since_last_ocr,
-                        has_pending=bool(pending_blocks),
-                        empty_streak=empty_streak,
-                        has_active_text=has_active_text,
-                        retry_due=retry_due,
-                        fast_interval=self._fast_interval,
-                        idle_heartbeat=self._idle_heartbeat,
-                        steady_min_interval=self._steady_min_interval,
-                        steady_heartbeat=self._steady_heartbeat,
-                    )
+                    if waiting_retry_backoff:
+                        should_scan = False
+                    else:
+                        has_anchor = (
+                            anchor_gray is not None and anchor_gray.shape == curr_gray.shape
+                        )
+                        frame_changed = (
+                            True
+                            if not has_anchor
+                            else self._is_frame_changed(anchor_gray, curr_gray)
+                        )
+                        since_last_ocr = (
+                            (now_ts - last_ocr_ts) if last_ocr_ts > 0.0 else 999.0
+                        )
+                        should_scan = decide_ocr_scan(
+                            has_anchor=has_anchor,
+                            frame_changed_from_anchor=frame_changed,
+                            since_last_ocr=since_last_ocr,
+                            has_pending=bool(pending_blocks),
+                            empty_streak=empty_streak,
+                            has_active_text=has_active_text,
+                            retry_due=retry_due,
+                            fast_interval=self._fast_interval,
+                            idle_heartbeat=self._idle_heartbeat,
+                            steady_min_interval=self._steady_min_interval,
+                            steady_heartbeat=self._steady_heartbeat,
+                        )
 
                     confirmed_blocks: list[TextBlock] | None = None
                     confirmed_text = ""
@@ -1830,8 +1845,8 @@ class TranslationWorker(QThread):
                     if not should_scan:
                         with state_lock:
                             err_active = last_status[1] == "error"
-                            busy_http = in_flight_jobs > 0
-                        if err_active and not busy_http and not had_network_error:
+                            net_err_active = had_network_error
+                        if err_active and not is_http_busy() and not net_err_active:
                             emit_status("active", "active")
                         elapsed = time.perf_counter() - tick_start
                         self._sleep_interruptible(max(0.02, self._interval - elapsed))
@@ -1841,7 +1856,7 @@ class TranslationWorker(QThread):
                         self._sleep_interruptible(self._interval)
                         continue
                     try:
-                        if cur_in_flight == 0:
+                        if not is_http_busy():
                             emit_status("scanning", "scanning")
                         try:
                             blocks = []
@@ -1907,9 +1922,7 @@ class TranslationWorker(QThread):
                                     cleared_empty = True
                             if cleared_empty:
                                 self.overlay_updated.emit([])
-                        with state_lock:
-                            cur_in_flight = in_flight_jobs
-                        if cur_in_flight == 0:
+                        if not is_http_busy():
                             emit_status("active", "active")
                         elapsed = time.perf_counter() - tick_start
                         self._sleep_interruptible(max(0.02, self._interval - elapsed))
@@ -1944,8 +1957,12 @@ class TranslationWorker(QThread):
                                 last_dispatched_text = ""
                                 clear_stale_for_new_line = True
                         if clear_stale_for_new_line:
+                            with self._lock:
+                                self._active_gen += 1
+                            with job_cond:
+                                latest_job = None
                             self.overlay_updated.emit([])
-                        if cur_in_flight == 0:
+                        if not is_http_busy():
                             emit_status("active", "active")
                         elapsed = time.perf_counter() - tick_start
                         self._sleep_interruptible(max(0.02, self._interval - elapsed))
@@ -1956,7 +1973,6 @@ class TranslationWorker(QThread):
                             cur_retry_after = retry_after
                             prev_ref_text = last_dispatched_text
                             same_config = config_sig == last_config_sig
-                            cur_in_flight = in_flight_jobs
                         if time.perf_counter() < cur_retry_after:
                             pending_text = confirmed_text
                             pending_blocks = confirmed_blocks
@@ -1972,7 +1988,7 @@ class TranslationWorker(QThread):
                             same_config,
                             similarity_threshold=0.94,
                         ):
-                            if cur_in_flight == 0:
+                            if not is_http_busy():
                                 emit_status("active", "active")
                         else:
                             kept_blocks: list[TextBlock] = []
@@ -2075,7 +2091,6 @@ class TranslationWorker(QThread):
                                     with state_lock:
                                         last_dispatched_text = confirmed_text
                                         last_config_sig = config_sig
-                                        in_flight_jobs += 1
 
                                     emit_status("translating", "translating")
                                     with job_cond:

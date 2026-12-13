@@ -797,7 +797,7 @@ class TestCoreWorkflow(unittest.TestCase):
             decide_ocr_scan(
                 has_anchor=True,
                 frame_changed_from_anchor=True,
-                since_last_ocr=0.09,
+                since_last_ocr=0.20,
                 has_pending=False,
                 empty_streak=0,
                 has_active_text=True,
@@ -808,7 +808,7 @@ class TestCoreWorkflow(unittest.TestCase):
             decide_ocr_scan(
                 has_anchor=True,
                 frame_changed_from_anchor=True,
-                since_last_ocr=0.19,
+                since_last_ocr=0.29,
                 has_pending=False,
                 empty_streak=0,
                 has_active_text=True,
@@ -819,7 +819,7 @@ class TestCoreWorkflow(unittest.TestCase):
             decide_ocr_scan(
                 has_anchor=True,
                 frame_changed_from_anchor=False,
-                since_last_ocr=0.29,
+                since_last_ocr=0.41,
                 has_pending=False,
                 empty_streak=0,
                 has_active_text=True,
@@ -859,7 +859,7 @@ class TestCoreWorkflow(unittest.TestCase):
             decide_ocr_scan(
                 has_anchor=True,
                 frame_changed_from_anchor=False,
-                since_last_ocr=0.25,
+                since_last_ocr=0.31,
                 has_pending=False,
                 empty_streak=2,
                 has_active_text=False,
@@ -931,7 +931,6 @@ class TestCoreWorkflow(unittest.TestCase):
             ocr_engine=_FakeOCR(),  # type: ignore[arg-type]
             translator=_FakeTranslator(),  # type: ignore[arg-type]
             interval_seconds=0.04,
-            confirm_delay_seconds=0.04,
             frame_provider=lambda _src, _bbox: static_frame,
             fast_interval=0.06,
             idle_heartbeat=0.08,
@@ -989,6 +988,127 @@ class TestCoreWorkflow(unittest.TestCase):
                 f"Expected immediate resume after empty period, got {emitted}",
             )
         finally:
+            worker.stop()
+
+    def test_story_worker_cancels_stale_http_and_backoff_skips_ocr(self) -> None:
+        import threading
+        import time
+        from types import SimpleNamespace
+        import numpy as np
+        from PyQt6.QtWidgets import QApplication
+        from src.ocr_engine import TextBlock
+        from src.translator import TranslationNetworkError, TranslationWorker
+
+        _app = QApplication.instance() or QApplication([])
+        static_frame = np.zeros((180, 640, 3), dtype=np.uint8)
+        state = {"text": "Line A old.", "ocr_calls": 0, "fail_once": False}
+        line_a_started = threading.Event()
+        release_line_a = threading.Event()
+
+        class _FakeOCR:
+            def initialize(self) -> None:
+                return None
+
+            def detect_and_group(self, *_args, **_kwargs):
+                state["ocr_calls"] += 1
+                txt = state["text"]
+                return (
+                    [TextBlock(x=40, y=100, w=320, h=28, text=txt, line_height=28.0)]
+                    if txt
+                    else []
+                )
+
+        class _FakeTranslator:
+            def glossary_version_hash(self, *_args, **_kwargs) -> str:
+                return "test"
+
+            def set_translate_character_names(self, _enabled: bool) -> None:
+                return None
+
+            def lookup_many_cached(self, texts, **_kwargs):
+                return [None for _ in texts], False
+
+            def translate_many(self, texts, **_kwargs):
+                if texts and "Line A" in texts[0]:
+                    line_a_started.set()
+                    release_line_a.wait(timeout=1.5)
+                if state["fail_once"]:
+                    state["fail_once"] = False
+                    raise TranslationNetworkError("simulated")
+                return [f"VI:{t}" for t in texts]
+
+        emitted: list[list[str]] = []
+        statuses: list[tuple[str, str]] = []
+        worker = TranslationWorker(
+            ocr_engine=_FakeOCR(),  # type: ignore[arg-type]
+            translator=_FakeTranslator(),  # type: ignore[arg-type]
+            interval_seconds=0.04,
+            frame_provider=lambda _src, _bbox: static_frame,
+            fast_interval=0.06,
+            idle_heartbeat=0.08,
+            steady_min_interval=0.06,
+            steady_heartbeat=0.09,
+            max_pending_seconds=0.14,
+        )
+        worker.overlay_updated.connect(
+            lambda blocks: emitted.append([b.translated_text for b in blocks])
+        )
+        worker.status_changed.connect(lambda c, k: statuses.append((c, k)))
+        worker.set_source(SimpleNamespace(width=640, height=180))  # type: ignore[arg-type]
+        worker.set_rois([(0, 0, 640, 180)])
+        worker.set_active(True)
+        worker.start()
+
+        def _wait_until(pred, timeout: float = 2.5) -> bool:
+            end = time.monotonic() + timeout
+            while time.monotonic() < end:
+                _app.processEvents()
+                if pred():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        try:
+            # 1. Start slow HTTP for Line A, switch to pending Line B before A returns
+            self.assertTrue(line_a_started.wait(timeout=2.0))
+            state["text"] = "Line B new without dot"
+            self.assertTrue(_wait_until(lambda: [] in emitted), f"Expected stale clear, got {emitted}")
+            release_line_a.set()
+
+            self.assertTrue(
+                _wait_until(
+                    lambda: ["VI:Line B new without dot"] in emitted
+                    and bool(statuses)
+                    and statuses[-1] == ("active", "active")
+                ),
+                f"Expected Line B active, emitted={emitted}, statuses={statuses}",
+            )
+            self.assertNotIn(["VI:Line A old."], emitted)
+
+            # 2. Network error triggers backoff: skips OCR loops until retry_after, then recovers
+            emitted.clear()
+            statuses.clear()
+            state["fail_once"] = True
+            state["text"] = "Line C network retry."
+            self.assertTrue(
+                _wait_until(lambda: ("network_error", "error") in statuses),
+                f"Expected network_error, got {statuses}",
+            )
+            calls_at_err = state["ocr_calls"]
+            time.sleep(0.24)
+            _app.processEvents()
+            self.assertLessEqual(state["ocr_calls"] - calls_at_err, 1)
+
+            self.assertTrue(
+                _wait_until(
+                    lambda: ["VI:Line C network retry."] in emitted
+                    and bool(statuses)
+                    and statuses[-1] == ("active", "active")
+                ),
+                f"Expected recovery for Line C, emitted={emitted}, statuses={statuses}",
+            )
+        finally:
+            release_line_a.set()
             worker.stop()
 
 

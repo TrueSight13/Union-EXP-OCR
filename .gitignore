@@ -1,6 +1,5 @@
-# Dev-only secrets, private glossary & local sync helper (NEVER commit)
+# Dev-only secrets, legacy plaintext glossary & local sync helper (NEVER commit)
 glossaries/source_url.txt
-glossaries/wuthering_waves.dat
 glossaries/wuthering_waves.json
 glossaries/*.tmp
 update_glossary.bat

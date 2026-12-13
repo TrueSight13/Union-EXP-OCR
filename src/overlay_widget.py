@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import time
 
 import cv2
 import numpy as np
@@ -172,7 +172,6 @@ def monitor_rect_to_widget_rect(
 class LivePreviewWidget(QWidget):
     """Displays live monitor capture, interactive ROI rectangle, and AR text overlays."""
 
-    roi_changed = pyqtSignal(object)
     rois_changed = pyqtSignal(object)
     exclude_rois_changed = pyqtSignal(object)
     clear_all_requested = pyqtSignal()
@@ -193,6 +192,7 @@ class LivePreviewWidget(QWidget):
         self._scaled_size: tuple[int, int] = (0, 0)
         self._blurred_pixmap: QPixmap | None = None
         self._blurred_size: tuple[int, int] = (0, 0)
+        self._blurred_ts: float = 0.0
         self._src_w = 0
         self._src_h = 0
 
@@ -222,7 +222,6 @@ class LivePreviewWidget(QWidget):
         self._is_fullscreen = False
         self._standby_source_name: str = ""
         self._standby_has_preset: bool = False
-        self._cache_size_provider: Callable[[], str] | None = None
 
         self._banner_text = ""
         self._banner_top_offset: int = 0
@@ -239,12 +238,15 @@ class LivePreviewWidget(QWidget):
 
     def update_frame(self, image: QImage, src_w: int, src_h: int) -> None:
         """Receive a new captured monitor frame and trigger repaint."""
+        dims_changed = (src_w != self._src_w) or (src_h != self._src_h)
         self._frame = image
         self._scaled_pixmap = None
         self._scaled_image = None
         self._scaled_size = (0, 0)
-        self._blurred_pixmap = None
-        self._blurred_size = (0, 0)
+        if dims_changed:
+            self._blurred_pixmap = None
+            self._blurred_size = (0, 0)
+            self._blurred_ts = 0.0
         self._src_w = src_w
         self._src_h = src_h
         self.update()
@@ -329,10 +331,6 @@ class LivePreviewWidget(QWidget):
         self._standby_has_preset = bool(has_preset)
         self.update()
 
-    def set_cache_size_provider(self, provider: Callable[[], str] | None) -> None:
-        """Register a callable returning current cache disk usage text for the context menu."""
-        self._cache_size_provider = provider
-
     @property
     def _force_draw_mode(self) -> bool:
         return self._force_draw_target is not None
@@ -395,6 +393,7 @@ class LivePreviewWidget(QWidget):
         self._scaled_size = (0, 0)
         self._blurred_pixmap = None
         self._blurred_size = (0, 0)
+        self._blurred_ts = 0.0
         self._src_w = 0
         self._src_h = 0
         self._rois_monitor = []
@@ -465,7 +464,6 @@ class LivePreviewWidget(QWidget):
         self.update()
         if emit_signal:
             self.rois_changed.emit(list(self._rois_monitor))
-            self.roi_changed.emit(self._rois_monitor[0] if self._rois_monitor else None)
 
     def set_roi(
         self,
@@ -488,7 +486,6 @@ class LivePreviewWidget(QWidget):
             self.update()
             if emit_signal:
                 self.rois_changed.emit(list(self._rois_monitor))
-                self.roi_changed.emit(self._rois_monitor[0] if self._rois_monitor else None)
 
     def enter_draw_region_mode(self) -> None:
         """Enter left-drag drawing mode to add a green translation ROI (clears full-screen first)."""
@@ -634,7 +631,6 @@ class LivePreviewWidget(QWidget):
         self.update()
         if emit_signal:
             self.rois_changed.emit([])
-            self.roi_changed.emit(None)
 
     def get_roi(self) -> tuple[int, int, int, int] | None:
         return self._rois_monitor[0] if self._rois_monitor else None
@@ -970,8 +966,6 @@ class LivePreviewWidget(QWidget):
                 self.exclude_rois_changed.emit(list(self._exclude_rois))
             if emit_roi:
                 self.rois_changed.emit(list(self._rois_monitor))
-                if self._rois_monitor:
-                    self.roi_changed.emit(self._rois_monitor[0])
 
             self._update_hover_cursor(event.position())
             self.update()
@@ -1265,14 +1259,17 @@ class LivePreviewWidget(QWidget):
             bg_color = QColor(12, 14, 20, veil_alpha)
             border_pen = QPen(QColor(255, 255, 255, border_alpha), 1.0)
             if opacity_ratio > 0.0 and self._scaled_image is not None:
+                now_ts = time.perf_counter()
                 if (
                     self._blurred_pixmap is None
                     or self._blurred_size != self._scaled_size
+                    or (now_ts - self._blurred_ts) >= 0.09
                 ):
                     self._blurred_pixmap = self._build_blurred_pixmap(
                         self._scaled_image
                     )
                     self._blurred_size = self._scaled_size
+                    self._blurred_ts = now_ts
 
         shadow_pen = QPen(QColor(0, 0, 0, 210))
         text_pen = QPen(QColor(255, 255, 255))
@@ -1628,8 +1625,10 @@ class LivePreviewWidget(QWidget):
                 self._scaled_image = scaled_img
                 self._scaled_pixmap = QPixmap.fromImage(scaled_img)
                 self._scaled_size = (target_w, target_h)
-                self._blurred_pixmap = None
-                self._blurred_size = (0, 0)
+                if self._blurred_size != (target_w, target_h):
+                    self._blurred_pixmap = None
+                    self._blurred_size = (0, 0)
+                    self._blurred_ts = 0.0
             painter.drawPixmap(int(round(ox)), int(round(oy)), self._scaled_pixmap)
 
             self._draw_roi_box(painter, ox, oy, scale)

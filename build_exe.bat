@@ -30,7 +30,7 @@ if not exist "%PYINSTALLER_EXE%" (
     exit /b 1
 )
 
-set "APP_VER=1.0.0"
+set "APP_VER=1.0.1"
 for /f "delims=" %%V in ('%PYTHON_EXE% -c "import re; print(re.search(r'APP_VERSION[^=\n]*=\s*\x22([^\x22]+)\x22', open('main.py', encoding='utf-8').read()).group(1))"') do set "APP_VER=%%V"
 set "APP_NAME=Union EXP OCR v%APP_VER%"
 

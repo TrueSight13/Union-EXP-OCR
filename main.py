@@ -79,7 +79,7 @@ _STATUS_COLORS: dict[str, tuple[str, str]] = {
 }
 
 APP_DISPLAY_NAME: str = "Union EXP OCR"
-APP_VERSION: str = "1.0.0"
+APP_VERSION: str = "1.0.1"
 FPS_VALUES: list[int] = [60, 45, 30, 15]
 RESOLUTION_PRESETS: tuple[int, ...] = (2160, 1440, 1080, 720, 480)
 UNIFORM_CTRL_WIDTH: int = 104
@@ -804,7 +804,6 @@ class MainWindow(QMainWindow):
             ocr_engine=self._ocr_engine,
             translator=self._translator_service,
             interval_seconds=0.08,
-            confirm_delay_seconds=0.08,
             frame_provider=self._capture_thread.get_latest_roi_bgr,
             parent=self,
         )

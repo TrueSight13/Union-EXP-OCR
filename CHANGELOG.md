@@ -4,6 +4,12 @@ Mọi thay đổi đáng chú ý của dự án được ghi nhận tại đây.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-13
+- **Tối ưu hiệu năng chụp màn hình (`src/capture.py`):** Chuyển sang `mss.MSS()` (bỏ cảnh báo deprecated), loại bỏ bước sao chép thừa `bytes(raw.bgra)` và bổ sung nghỉ tối thiểu `4ms` chống quá tải 100% CPU ở độ phân giải 2K@60fps.
+- **Tối ưu hiệu năng lớp phủ AR (`src/overlay_widget.py`):** Bổ sung bộ đệm theo thời gian cho nền mờ Gaussian Blur (`_blurred_ts`) để tránh làm mờ lại trên mọi khung hình 60fps; dọn bỏ signal và biến không còn sử dụng.
+- **Sửa lỗi đồng bộ luồng dịch (`src/translator.py`):** Thay biến đếm thủ công bằng `is_http_busy()` chính xác hơn, hủy ngay tác vụ HTTP cũ khi xóa hộp dịch câu cũ để tránh hiện đè bản dịch cũ, bỏ qua OCR dư thừa khi đang chờ backoff lỗi mạng và bổ sung unit test xác nhận.
+- **Cập nhật theo dõi Git:** Bật lại theo dõi `glossaries/wuthering_waves.dat` trong `.gitignore` và đồng bộ tài liệu `README.md`.
+
 ## [1.0.0] - 2026-12-13
 - Phát hành khởi đầu **Union EXP OCR v1.0.0** với cấu trúc dự án gọn gàng (`main.py`, `src/`, `assets/`, `glossaries/`, `scripts/`, `tests/`).
 - **Chụp màn hình & Cửa sổ:** Hỗ trợ chọn nguồn `Window` hoặc `Monitor`, tự động xử lý DPI Windows, phát hiện cửa sổ chạy quyền Admin, tùy chỉnh độ phân giải và FPS (`60`/`45`/`30`/`15 FPS`).

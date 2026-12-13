@@ -21,7 +21,7 @@
 - **Dịch đa ngôn ngữ & Bộ lọc thuật ngữ mã hóa:**
   - Hỗ trợ 6 ngôn ngữ nguồn (`auto`, `en`, `zh-CN`, `zh-TW`, `ja`, `ko`) và 6 ngôn ngữ đích (`vi`, `en`, `zh-CN`, `zh-TW`, `ja`, `ko`).
   - Cache 2 tầng (LRU RAM + SQLite cục bộ) cho tốc độ tra cứu tức thì.
-  - Hỗ trợ bộ lọc thuật ngữ EN ➔ VI mã hóa tùy chọn (`glossaries/wuthering_waves.dat`, không đính kèm trong repo công khai) kèm công tắc **Character Name** (tách cache riêng cho 2 trạng thái).
+  - Bộ lọc thuật ngữ EN ➔ VI mã hóa (`glossaries/wuthering_waves.dat`) kèm công tắc **Character Name** (tách cache riêng cho 2 trạng thái).
 - **Giao diện song ngữ `EN` / `VI`** (mặc định `EN`).
 
 ### Công nghệ sử dụng
@@ -32,7 +32,7 @@
 ├── main.py                  # Điểm khởi chạy & cửa sổ chính PyQt6
 ├── src/                     # Các module lõi (capture, ocr_engine, translator, glossary, overlay_widget)
 ├── assets/                  # Biểu tượng ứng dụng
-├── glossaries/              # Thư mục đặt bộ lọc thuật ngữ mã hóa (.dat, tùy chọn — không đẩy lên Git)
+├── glossaries/              # Bộ lọc thuật ngữ mã hóa (.dat)
 ├── scripts/                 # Công cụ kiểm tra vệ sinh mã nguồn
 ├── tests/                   # Bộ kiểm thử đơn vị
 ├── build_exe.bat            # Đóng gói .exe Windows 5 bước (PyInstaller)
@@ -76,7 +76,7 @@ python -m venv .venv
 - **Multilingual Translation & Encrypted Glossary:**
   - 6 source languages (`auto`, `en`, `zh-CN`, `zh-TW`, `ja`, `ko`) and 6 target languages (`vi`, `en`, `zh-CN`, `zh-TW`, `ja`, `ko`).
   - Two-tier cache (in-memory LRU + local SQLite) for instant repeat lookups.
-  - Optional encrypted EN ➔ VI glossary (`glossaries/wuthering_waves.dat`, excluded from the public repo) with **Character Name** toggle and isolated cache keys.
+  - Bundled encrypted EN ➔ VI glossary (`glossaries/wuthering_waves.dat`) with **Character Name** toggle and isolated cache keys.
 - **Bilingual UI (`EN` / `VI`)** (defaults to `EN`).
 
 ### Tech Stack
