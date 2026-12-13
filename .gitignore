@@ -1,0 +1,39 @@
+# Dev-only secrets, private glossary & local sync helper (NEVER commit)
+glossaries/source_url.txt
+glossaries/wuthering_waves.dat
+glossaries/wuthering_waves.json
+glossaries/*.tmp
+update_glossary.bat
+
+# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build outputs & runtime state
+build/
+dist/
+cache/
+config.json
+*.log
+*.db
+*.sqlite
+*.sqlite3
+.env
+
+# Local AI / Workspace Notes
+AGENTS.md
+CONTEXT.md
+SPEC.md
+.agents/
+
+# Local Excel / plaintext exports (NEVER commit)
+*.xlsx
+*.xlsm
+*.csv
+
+# Generated PyInstaller specs & release archives
+*.spec
+*.zip
+*.sha256
