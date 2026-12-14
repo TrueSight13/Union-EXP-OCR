@@ -706,14 +706,6 @@ class GlossaryManager:
         self._active_snapshot_path: Path | None = None
         self.load_local_snapshot()
 
-    def is_enabled(self) -> bool:
-        with self._lock:
-            return self._enabled
-
-    def set_enabled(self, enabled: bool) -> None:
-        with self._lock:
-            self._enabled = bool(enabled)
-
     def effective_version_hash(self, *, translate_character_names: bool = False) -> str:
         """Return active hash + character-name toggle state for SQLite cache invalidation."""
         with self._lock:
@@ -920,7 +912,17 @@ class GlossaryManager:
                 compiled=c,
             )
 
-        self.save_snapshot(payload)
+        if self.save_snapshot(payload) is None:
+            with self._lock:
+                c = self._compiled
+            return self._result_from_compiled(
+                ok=False,
+                message_vi="Không thể ghi tệp từ điển .dat — giữ nguyên bản hiện tại",
+                message_en="Failed to write .dat glossary file — keeping current glossary",
+                source_mode="bundled",
+                used_fallback=c.term_count > 0,
+                compiled=c,
+            )
         with self._lock:
             self._compiled = compiled
 
@@ -975,7 +977,17 @@ class GlossaryManager:
                 compiled=c,
             )
 
-        self.save_snapshot(payload)
+        if self.save_snapshot(payload) is None:
+            with self._lock:
+                c = self._compiled
+            return self._result_from_compiled(
+                ok=False,
+                message_vi="Không thể ghi tệp từ điển .dat — giữ nguyên bản hiện tại",
+                message_en="Failed to write .dat glossary file — keeping current glossary",
+                source_mode="bundled",
+                used_fallback=c.term_count > 0,
+                compiled=c,
+            )
         with self._lock:
             self._compiled = compiled
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -57,6 +58,7 @@ from src.capture import (
     get_live_source_stream_dims,
     list_monitors,
     list_windows,
+    source_key,
 )
 from src.glossary import GlossaryManager
 from src.ocr_engine import OCREngine
@@ -78,7 +80,7 @@ _STATUS_COLORS: dict[str, tuple[str, str]] = {
 }
 
 APP_DISPLAY_NAME: str = "Union EXP OCR"
-APP_VERSION: str = "1.0.3"
+APP_VERSION: str = "1.0.4"
 FPS_VALUES: list[int] = [60, 45, 30, 15]
 RESOLUTION_PRESETS: tuple[int, ...] = (2160, 1440, 1080, 720, 480)
 UNIFORM_CTRL_WIDTH: int = 104
@@ -409,6 +411,13 @@ def _apply_windows_dark_titlebar(hwnd: int) -> None:
         return
     try:
         dwmapi = ctypes.windll.dwmapi
+        dwmapi.DwmSetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.HRESULT
         dark_val = ctypes.c_int(1)
         for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
             if (
@@ -438,8 +447,11 @@ def _set_window_capture_exclusion(hwnd: int, exclude: bool) -> bool:
     try:
         # WDA_EXCLUDEFROMCAPTURE (0x11) makes the window invisible to BitBlt/mss/DXGI capture
         # while remaining fully visible to the user, preventing black-screen / mirror feedback loops.
+        user32 = ctypes.windll.user32
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
         affinity = 0x00000011 if exclude else 0x00000000
-        return bool(ctypes.windll.user32.SetWindowDisplayAffinity(int(hwnd), int(affinity)))
+        return bool(user32.SetWindowDisplayAffinity(int(hwnd), int(affinity)))
     except Exception:
         return False
 
@@ -799,7 +811,7 @@ class MainWindow(QMainWindow):
 
         self._glossary_manager = GlossaryManager(enabled=True)
         self._ocr_engine = OCREngine()
-        self._ocr_engine.set_glossary(self._glossary_manager)
+        self._ocr_engine.set_protected_terms(self._glossary_manager)
         self._translator_service = TranslatorService(
             max_cache_size=1000,
             timeout_seconds=5.0,
@@ -1399,6 +1411,31 @@ class MainWindow(QMainWindow):
                 font-size: 14px;
                 font-weight: 600;
             }
+            QMenu {
+                background-color: #181A20;
+                color: #F1F5F9;
+                border: 1px solid #343846;
+                border-radius: 6px;
+                padding: 4px;
+                font-family: "Segoe UI";
+                font-size: 14px;
+            }
+            QMenu::item {
+                padding: 6px 16px;
+                border-radius: 4px;
+            }
+            QMenu::item:selected {
+                background-color: #059669;
+                color: #FFFFFF;
+            }
+            QMenu::item:disabled {
+                color: #64748B;
+            }
+            QMenu::separator {
+                height: 1px;
+                background-color: #2B2F3C;
+                margin: 4px 6px;
+            }
             """
         )
 
@@ -1441,7 +1478,7 @@ class MainWindow(QMainWindow):
         self._capture_thread.capture_error.connect(self._on_capture_error)
 
         self._translation_worker.overlay_updated.connect(
-            self.preview_widget.set_overlay_blocks,
+            self._on_overlay_updated,
             Qt.ConnectionType.QueuedConnection,
         )
         self._translation_worker.status_changed.connect(
@@ -1607,16 +1644,8 @@ class MainWindow(QMainWindow):
         self._update_quicksave_indicator()
         self._set_status(self._current_status_code, self._current_status_kind)
 
-    @staticmethod
-    def _source_key(source: MonitorInfo | WindowInfo | None) -> tuple[str, int] | None:
-        if isinstance(source, MonitorInfo):
-            return ("monitor", source.index)
-        if isinstance(source, WindowInfo):
-            return ("window", source.hwnd)
-        return None
-
     def _populate_sources(self) -> None:
-        prev_key = self._source_key(self._current_source)
+        prev_key = source_key(self._current_source)
 
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
@@ -1907,35 +1936,6 @@ class MainWindow(QMainWindow):
 
     def _show_quicksave_menu(self, pos: QPoint) -> None:
         menu = QMenu(self.quicksave_btn)
-        menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #181A20;
-                color: #F1F5F9;
-                border: 1px solid #343846;
-                border-radius: 6px;
-                padding: 4px;
-                font-family: "Segoe UI";
-                font-size: 14px;
-            }
-            QMenu::item {
-                padding: 6px 14px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #059669;
-                color: #FFFFFF;
-            }
-            QMenu::item:disabled {
-                color: #64748B;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #2B2F3C;
-                margin: 4px 6px;
-            }
-            """
-        )
         key = self._preset_key_for_source(self._current_source)
         has_src = self._current_source is not None
         has_preset = bool(has_src and key and key in self._region_presets)
@@ -2036,7 +2036,7 @@ class MainWindow(QMainWindow):
             self._set_status("ready", "ready")
             return
 
-        changed = self._source_key(self._current_source) != self._source_key(source)
+        changed = source_key(self._current_source) != source_key(source)
         self._current_source = source
         self._sync_capture_exclusion()
         self._update_source_combo_tooltip()
@@ -2237,7 +2237,22 @@ class MainWindow(QMainWindow):
         nh = max(1, min(new_h - ny, int(round(rh * new_h / float(old_h)))))
         return (nx, ny, nw, nh)
 
-    def _on_frame_ready(self, image, src_w: int, src_h: int) -> None:
+    def _on_overlay_updated(self, blocks) -> None:
+        if not self._is_translating:
+            return
+        self.preview_widget.set_overlay_blocks(blocks)
+
+    def _on_frame_ready(
+        self, image, src_w: int, src_h: int, gen: int | None = None
+    ) -> None:
+        if (
+            self._current_source is None
+            or self._capture_thread.is_paused()
+            or (gen is not None and gen != self._capture_thread.source_gen())
+        ):
+            self._capture_thread.mark_frame_consumed()
+            return
+
         prev_w = int(self.preview_widget._src_w)
         prev_h = int(self.preview_widget._src_h)
         cur_rois = self.preview_widget.get_rois()
@@ -2396,6 +2411,8 @@ class MainWindow(QMainWindow):
         if QApplication.activePopupWidget() is not None:
             return
         if self.preview_widget.cancel_active_interaction():
+            if not self._is_translating:
+                self._capture_thread.set_paused(True)
             return
         self._exit_fullscreen()
 

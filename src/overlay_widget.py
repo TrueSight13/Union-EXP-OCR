@@ -210,6 +210,7 @@ class LivePreviewWidget(QWidget):
         self._hover_target: str | None = None
         self._hover_index: int = -1
         self._fullscreen_roi_locked: bool = False
+        self._saved_fullscreen_rois: list[tuple[int, int, int, int]] | None = None
 
         # Translated blocks also stored in monitor-relative physical pixels.
         self._blocks: list[TextBlock] = []
@@ -355,7 +356,11 @@ class LivePreviewWidget(QWidget):
 
     def cancel_active_interaction(self) -> bool:
         """Cancel an active draw mode or in-progress drag, restoring original coordinates."""
-        if self._force_draw_target is None and not self._is_dragging:
+        if (
+            self._force_draw_target is None
+            and not self._is_dragging
+            and self._saved_fullscreen_rois is None
+        ):
             return False
         if (
             self._is_dragging
@@ -370,6 +375,10 @@ class LivePreviewWidget(QWidget):
                 self._rois_monitor
             ):
                 self._rois_monitor[self._drag_index] = self._drag_orig_roi
+        if self._saved_fullscreen_rois is not None:
+            self._rois_monitor = list(self._saved_fullscreen_rois)
+            self._fullscreen_roi_locked = True
+            self._saved_fullscreen_rois = None
         self._force_draw_target = None
         self._is_dragging = False
         self._drag_target = "roi"
@@ -409,6 +418,7 @@ class LivePreviewWidget(QWidget):
         self._hover_target = None
         self._hover_index = -1
         self._fullscreen_roi_locked = False
+        self._saved_fullscreen_rois = None
         self._blocks = []
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
@@ -438,6 +448,7 @@ class LivePreviewWidget(QWidget):
         self._drag_orig_roi = None
         self._hover_target = None
         self._hover_index = -1
+        self._saved_fullscreen_rois = None
         cleaned: list[tuple[int, int, int, int]] = []
         for item in rois or []:
             rx, ry, rw, rh = item
@@ -479,7 +490,10 @@ class LivePreviewWidget(QWidget):
         """Enter left-drag drawing mode to add a green translation ROI (clears full-screen first)."""
         self._force_draw_target = "roi"
         if self._is_full_screen_roi():
+            self._saved_fullscreen_rois = list(self._rois_monitor)
             self._rois_monitor = []
+        else:
+            self._saved_fullscreen_rois = None
         self._drag_target = "roi"
         self._drag_index = -1
         self._drag_mode = None
@@ -531,6 +545,7 @@ class LivePreviewWidget(QWidget):
         self._drag_orig_roi = None
         self._hover_target = None
         self._hover_index = -1
+        self._saved_fullscreen_rois = None
         cleaned: list[tuple[int, int, int, int]] = []
         for rx, ry, rw, rh in rois or []:
             if self._src_w > 0 and self._src_h > 0:
@@ -614,6 +629,7 @@ class LivePreviewWidget(QWidget):
         self._hover_target = None
         self._hover_index = -1
         self._fullscreen_roi_locked = False
+        self._saved_fullscreen_rois = None
         self._blocks = []
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
@@ -924,10 +940,15 @@ class LivePreviewWidget(QWidget):
                     else:
                         if self._is_full_screen_roi():
                             self._rois_monitor = []
+                        self._saved_fullscreen_rois = None
                         self._fullscreen_roi_locked = False
                         self._rois_monitor.append((x1, y1, rw, rh))
                         self._blocks = []
                         emit_roi = True
+                elif target == "roi" and self._saved_fullscreen_rois is not None:
+                    self._rois_monitor = list(self._saved_fullscreen_rois)
+                    self._fullscreen_roi_locked = True
+                    self._saved_fullscreen_rois = None
             elif mode is not None and orig_roi is not None:
                 self._apply_roi_drag(end_px)
                 if target == "exclude" and 0 <= idx < len(self._exclude_rois):
@@ -1001,35 +1022,6 @@ class LivePreviewWidget(QWidget):
             return
 
         menu = QMenu(self)
-        menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #181A20;
-                color: #F1F5F9;
-                border: 1px solid #343846;
-                border-radius: 6px;
-                padding: 4px;
-                font-family: "Segoe UI";
-                font-size: 14px;
-            }
-            QMenu::item {
-                padding: 6px 16px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #059669;
-                color: #FFFFFF;
-            }
-            QMenu::item:disabled {
-                color: #64748B;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #2B2F3C;
-                margin: 4px 6px;
-            }
-            """
-        )
 
         add_ex_act = QAction(self._tr("menu_add_exclude"), menu)
         add_ex_act.setIcon(_make_menu_dot_icon("#EF4444"))
@@ -1601,12 +1593,15 @@ class LivePreviewWidget(QWidget):
             target_w = max(1, int(round(dw)))
             target_h = max(1, int(round(dh)))
             if self._scaled_pixmap is None or self._scaled_size != (target_w, target_h):
-                scaled_img = self._frame.scaled(
-                    target_w,
-                    target_h,
-                    Qt.AspectRatioMode.IgnoreAspectRatio,
-                    Qt.TransformationMode.FastTransformation,
-                )
+                if target_w == self._frame.width() and target_h == self._frame.height():
+                    scaled_img = self._frame
+                else:
+                    scaled_img = self._frame.scaled(
+                        target_w,
+                        target_h,
+                        Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.FastTransformation,
+                    )
                 self._scaled_image = scaled_img
                 self._scaled_pixmap = QPixmap.fromImage(scaled_img)
                 self._scaled_size = (target_w, target_h)

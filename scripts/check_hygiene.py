@@ -80,10 +80,11 @@ def _check_no_source_leaks() -> list[str]:
     files_to_scan.extend(sorted((PROJECT_ROOT / "src").glob("*.py")))
     files_to_scan.extend(sorted((PROJECT_ROOT / "scripts").glob("*.py")))
     files_to_scan.extend(sorted((PROJECT_ROOT / "tests").glob("*.py")))
-    for doc_name in ("AGENTS.md", "CONTEXT.md", "CHANGELOG.md"):
+    for doc_name in ("AGENTS.md", "CONTEXT.md", "CHANGELOG.md", "README.md"):
         doc_path = PROJECT_ROOT / doc_name
         if doc_path.is_file():
             files_to_scan.append(doc_path)
+    files_to_scan.extend(sorted(PROJECT_ROOT.glob("*.bat")))
     agents_dir = PROJECT_ROOT / ".agents"
     if agents_dir.is_dir():
         files_to_scan.extend(sorted(agents_dir.rglob("*.md")))
@@ -144,6 +145,17 @@ def _check_ui_parity_and_version() -> tuple[list[str], str]:
         doc_text = context_doc.read_text(encoding="utf-8", errors="replace")
         if f"v{app_ver}" not in doc_text:
             errors.append(f"CONTEXT.md does not mention current version v{app_ver}")
+
+    build_bat = PROJECT_ROOT / "build_exe.bat"
+    if build_bat.is_file():
+        bat_text = build_bat.read_text(encoding="utf-8", errors="replace")
+        bat_match = re.search(r'^set\s+"APP_VER=([^"]+)"', bat_text, re.MULTILINE)
+        if not bat_match:
+            errors.append('build_exe.bat is missing set "APP_VER=..." fallback')
+        elif bat_match.group(1).strip() != app_ver:
+            errors.append(
+                f"build_exe.bat APP_VER={bat_match.group(1).strip()!r} != main.py APP_VERSION={app_ver!r}"
+            )
 
     return errors, app_ver
 

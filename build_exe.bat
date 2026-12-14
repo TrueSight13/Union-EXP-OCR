@@ -30,7 +30,7 @@ if not exist "%PYINSTALLER_EXE%" (
     exit /b 1
 )
 
-set "APP_VER=1.0.3"
+set "APP_VER=1.0.4"
 for /f "delims=" %%V in ('%PYTHON_EXE% -c "import re; print(re.search(r'APP_VERSION[^=\n]*=\s*\x22([^\x22]+)\x22', open('main.py', encoding='utf-8').read()).group(1))"') do set "APP_VER=%%V"
 set "APP_NAME=Union EXP OCR v%APP_VER%"
 
@@ -145,58 +145,14 @@ if errorlevel 1 (
 
 echo.
 echo   [5/5] Kiem tra sach thu muc dist\%APP_NAME% ...
-if exist "scripts\check_hygiene.py" (
-    "%PYTHON_EXE%" scripts\check_hygiene.py --check-dist "dist\%APP_NAME%"
-    if errorlevel 1 (
-        echo [ERROR] Kiem tra sach thu muc dist that bai!
-        if "%NO_PAUSE%"=="0" pause
-        exit /b 1
-    )
-)
-if not exist "dist\%APP_NAME%\_internal\glossaries\wuthering_waves.dat" (
-    echo [ERROR] Thieu _internal\glossaries\wuthering_waves.dat trong dist\%APP_NAME%!
+if not exist "scripts\check_hygiene.py" (
+    echo [ERROR] Thieu scripts\check_hygiene.py de kiem tra sach thu muc dist!
     if "%NO_PAUSE%"=="0" pause
     exit /b 1
 )
-if exist "dist\%APP_NAME%\_internal\glossaries\wuthering_waves.json" (
-    echo [ERROR] Phat hien file .json khong hop le trong dist\%APP_NAME%\_internal\glossaries\!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-if exist "dist\%APP_NAME%\_internal\glossaries\source_url.txt" (
-    echo [ERROR] Phat hien source_url.txt bi dong nham vao dist\%APP_NAME%!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-if exist "dist\%APP_NAME%\cache" (
-    echo [ERROR] Phat hien thu muc cache du trong dist\%APP_NAME%!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-if exist "dist\%APP_NAME%\config.json" (
-    echo [ERROR] Phat hien file config.json du trong dist\%APP_NAME%!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-if exist "dist\%APP_NAME%\update_glossary.bat" (
-    echo [ERROR] Phat hien update_glossary.bat bi dong nham vao dist\%APP_NAME%!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-if exist "dist\%APP_NAME%\_internal\update_glossary.bat" (
-    echo [ERROR] Phat hien update_glossary.bat bi dong nham vao _internal!
-    if "%NO_PAUSE%"=="0" pause
-    exit /b 1
-)
-for %%D in (scripts tests .agents versions) do (
-    if exist "dist\%APP_NAME%\%%D" (
-        echo [ERROR] Phat hien thu muc dev %%D bi dong nham vao dist\%APP_NAME%!
-        if "%NO_PAUSE%"=="0" pause
-        exit /b 1
-    )
-)
-for /r "dist\%APP_NAME%" %%F in (*.xlsx *.xlsm *.csv) do (
-    echo [ERROR] Phat hien file du lieu cam trong dist\%APP_NAME%!
+"%PYTHON_EXE%" scripts\check_hygiene.py --check-dist "dist\%APP_NAME%"
+if errorlevel 1 (
+    echo [ERROR] Kiem tra sach thu muc dist that bai!
     if "%NO_PAUSE%"=="0" pause
     exit /b 1
 )

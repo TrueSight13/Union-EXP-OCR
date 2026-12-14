@@ -4,6 +4,16 @@ Mọi thay đổi đáng chú ý của dự án được ghi nhận tại đây.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-15
+- **Sửa lỗi ổn định & đồng bộ luồng (`translator.py`, `main.py`, `overlay_widget.py`, `capture.py`, `glossary.py`):**
+  - Xóa `last_dispatched_text` vô điều kiện khi reset luồng dịch để bản dịch hiển thị lại ngay sau khi nạp mốc `Q` hoặc đổi cửa sổ có cùng tọa độ ROI.
+  - Gắn mã thế hệ nguồn (`source_gen`) cho `frame_ready` và lọc `overlay_updated` theo trạng thái đang dịch để chặn khung hình/hộp dịch cũ lọt vào sau khi đổi nguồn, đổi độ phân giải hoặc tạm dừng.
+  - Khai báo đầy đủ `argtypes`/`restype` 64-bit cho các Win32 API (`SetWindowDisplayAffinity`, `DwmSetWindowAttribute`, `GetMonitorInfoW`, `EnumDisplayMonitors`).
+  - Trả về `ok=False` kèm thông báo lỗi khi `sync_from_drive()` / `sync_from_local()` ghi file `.dat` thất bại; khôi phục ROI toàn màn hình và tạm dừng capture khi nhấn `Esc` hủy vẽ vùng ở trạng thái chờ.
+- **Kiểm tra, hiệu năng & gọn hóa:**
+  - Nâng giới hạn fallback tách batch dịch lên `20` dòng (tránh `Connection Error` giả khi dịch toàn màn hình nhiều dòng), chặn đảo nghĩa phủ định CJK/Hàn trong fuzzy cache, bỏ qua 1 lượt OCR thừa khi chờ backoff mạng và bỏ scale/copy 1:1 ở chế độ Toàn màn hình.
+  - Mở rộng `scripts/check_hygiene.py` quét thêm `README.md`, `*.bat` và khớp `APP_VER` trong `build_exe.bat`; loại bỏ mã kiểm tra `dist\` lặp lại, `_ocr_busy_lock` và các wrapper dư thừa, đồng thời bổ sung unit test cho các ca mới vá.
+
 ## [1.0.3] - 2026-12-14
 - **Sửa lỗi đúng đắn & ổn định (`capture.py`, `main.py`, `translator.py`):**
   - Khôi phục hàm `_get_window_process_name()` trong `src/capture.py` (gỡ 3 định nghĩa trùng lặp bị lỗi cú pháp) giúp nhận diện đúng tên file `.exe` của cửa sổ đích cho preset theo ứng dụng (`window:<proc>:<title>`).

@@ -64,7 +64,7 @@ _BATCH_SEP = "\n\u2063|||\u2063\n"
 _BATCH_SPLIT_RE = re.compile(r"\u2063\s*\|\|\|\s*\u2063|\n\s*\|\|\|\s*\n")
 _NUM_SEQ_RE = re.compile(r"\d+")
 _NEGATION_RE = re.compile(
-    r"\b(?:not|no|never|neither|nor|none|nothing|nobody|nowhere|without|hardly|barely|cannot)\b|\b[a-z]+n['’]t\b",
+    r"\b(?:not|no|never|neither|nor|none|nothing|nobody|nowhere|without|hardly|barely|cannot)\b|\b[a-z]+n['’]t\b|不|没|沒|非|無|无|ない|なく|ません|안|못|않",
     re.IGNORECASE,
 )
 _CJK_KANA_HANGUL_RE = re.compile(
@@ -597,7 +597,7 @@ class TranslatorService:
                     return results
                 except _BatchMismatchError as exc:
                     last_error = exc
-                    if 1 < len(texts) <= 6:
+                    if 1 < len(texts) <= 20:
                         try:
                             seq_results: list[str] = []
                             for item in texts:
@@ -1093,7 +1093,6 @@ class TranslationWorker(QThread):
         self._frame_provider = frame_provider
 
         self._lock = threading.Lock()
-        self._ocr_busy_lock = threading.Lock()
         self._source: MonitorInfo | WindowInfo | None = None
         self._rois: list[tuple[int, int, int, int]] = []
         self._exclude_rois: list[tuple[int, int, int, int]] = []
@@ -1580,8 +1579,7 @@ class TranslationWorker(QThread):
                             retry_after = 0.0
                             backoff_seconds = 0.6
                             had_network_error = False
-                            if config_sig != last_config_sig:
-                                last_dispatched_text = ""
+                            last_dispatched_text = ""
 
                     if not active or source is None or not rois:
                         self._sleep_interruptible(0.06)
@@ -1622,11 +1620,7 @@ class TranslationWorker(QThread):
                         is_net_err = had_network_error
                         has_active_text = bool(last_dispatched_text)
                         retry_due = is_net_err and now_ts >= cur_retry_after
-                        waiting_retry_backoff = (
-                            is_net_err
-                            and now_ts < cur_retry_after
-                            and bool(pending_blocks)
-                        )
+                        waiting_retry_backoff = is_net_err and now_ts < cur_retry_after
 
                     if waiting_retry_backoff:
                         should_scan = False
@@ -1666,20 +1660,14 @@ class TranslationWorker(QThread):
                         self._sleep_interruptible(max(0.02, self._interval - elapsed))
                         continue
 
-                    if not self._ocr_busy_lock.acquire(blocking=False):
-                        self._sleep_interruptible(self._interval)
-                        continue
+                    if not is_http_busy():
+                        emit_status("scanning", "scanning")
                     try:
-                        if not is_http_busy():
-                            emit_status("scanning", "scanning")
-                        try:
-                            blocks = self._scan_rois(
-                                roi_bgr, bbox, rois, exclude_rois, frame_h
-                            )
-                        except Exception:
-                            blocks = []
-                    finally:
-                        self._ocr_busy_lock.release()
+                        blocks = self._scan_rois(
+                            roi_bgr, bbox, rois, exclude_rois, frame_h
+                        )
+                    except Exception:
+                        blocks = []
 
                     # Update anchor ONLY after an actual OCR pass to prevent fade-in/typewriter drift blindness.
                     anchor_gray = curr_gray

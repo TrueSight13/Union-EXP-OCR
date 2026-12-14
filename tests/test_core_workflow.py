@@ -1288,6 +1288,221 @@ class TestCoreWorkflow(unittest.TestCase):
             service.close()
         close_spy.assert_called_once()
 
+    def test_stale_frame_and_overlay_dropped_after_source_switch_or_pause(self) -> None:
+        from unittest.mock import patch
+        from PyQt6.QtGui import QImage
+        from PyQt6.QtWidgets import QApplication
+        from main import MainWindow
+        from src.capture import MonitorInfo, WindowInfo
+        from src.ocr_engine import TextBlock
+
+        _app = QApplication.instance() or QApplication([])
+        mon = MonitorInfo(
+            index=1,
+            left=0,
+            top=0,
+            width=2560,
+            height=1440,
+            is_primary=True,
+            label="Monitor 1",
+        )
+        wnd = WindowInfo(
+            hwnd=222,
+            title="Game Window",
+            width=1280,
+            height=720,
+            label="Game Window",
+            process_name="game.exe",
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "config.json"
+            with (
+                patch("main.list_monitors", return_value=[mon]),
+                patch("main.list_windows", return_value=[wnd]),
+                patch.object(MainWindow, "_start_threads", return_value=None),
+            ):
+                win = MainWindow(config_path=cfg_path)
+                try:
+                    win._apply_source(wnd)
+                    win.preview_widget.set_rois([(100, 500, 800, 140)], emit_signal=False)
+                    stale_gen = win._capture_thread.source_gen() - 1
+                    win._capture_thread.set_paused(False)
+                    # Stale frame from previous source generation must not overwrite or rescale ROI.
+                    win._on_frame_ready(
+                        QImage(256, 144, QImage.Format.Format_RGB32),
+                        2560,
+                        1440,
+                        stale_gen,
+                    )
+                    self.assertEqual((win.preview_widget._src_w, win.preview_widget._src_h), (1280, 720))
+                    self.assertEqual(win.preview_widget.get_rois(), [(100, 500, 800, 140)])
+
+                    # Paused window also drops late frames from active generation.
+                    cur_gen = win._capture_thread.source_gen()
+                    win._capture_thread.set_paused(True)
+                    win._on_frame_ready(
+                        QImage(256, 144, QImage.Format.Format_RGB32),
+                        2560,
+                        1440,
+                        cur_gen,
+                    )
+                    self.assertIsNone(win.preview_widget._frame)
+
+                    # Late overlay_updated when paused/stopped must be ignored.
+                    win._set_translating_state(False)
+                    win._on_overlay_updated(
+                        [TextBlock(x=100, y=500, w=200, h=40, text="Hi", translated_text="Xin chao")]
+                    )
+                    self.assertEqual(win.preview_widget._blocks, [])
+                finally:
+                    win.close()
+
+    def test_glossary_sync_reports_failure_when_save_fails(self) -> None:
+        from unittest.mock import patch
+        from src.selftest import _build_selftest_glossary_workbook
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            snap_path = root / "glossaries" / "wuthering_waves.dat"
+            xlsx_path = root / "test.xlsx"
+            _build_selftest_glossary_workbook(xlsx_path)
+
+            gm = GlossaryManager(snapshot_path=snap_path, enabled=True)
+            ok_res = gm.sync_from_local(xlsx_path)
+            self.assertTrue(ok_res.ok)
+            before_count = gm.info()["concept_count"]
+
+            with patch.object(gm, "save_snapshot", return_value=None):
+                fail_res = gm.sync_from_local(xlsx_path)
+            self.assertFalse(fail_res.ok)
+            self.assertEqual(gm.info()["concept_count"], before_count)
+
+    def test_esc_restores_fullscreen_roi_and_pauses_idle_capture(self) -> None:
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QApplication
+        from main import MainWindow
+        from src.capture import MonitorInfo
+
+        _app = QApplication.instance() or QApplication([])
+        mon = MonitorInfo(
+            index=1,
+            left=0,
+            top=0,
+            width=1920,
+            height=1080,
+            is_primary=True,
+            label="Monitor 1",
+        )
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "config.json"
+            with (
+                patch("main.list_monitors", return_value=[mon]),
+                patch("main.list_windows", return_value=[]),
+                patch.object(MainWindow, "_start_threads", return_value=None),
+            ):
+                win = MainWindow(config_path=cfg_path)
+                try:
+                    win._source_mode = "monitor"
+                    win._apply_source(mon)
+                    win.preview_widget.select_full_screen_roi()
+                    self.assertTrue(win.preview_widget._is_full_screen_roi())
+
+                    win.preview_widget.enter_draw_region_mode()
+                    self.assertFalse(win._capture_thread.is_paused())
+                    self.assertEqual(win.preview_widget.get_rois(), [])
+
+                    win._on_escape_shortcut()
+                    self.assertTrue(win._capture_thread.is_paused())
+                    self.assertTrue(win.preview_widget._is_full_screen_roi())
+                    self.assertEqual(win.preview_widget.get_rois(), [(0, 0, 1920, 1080)])
+                finally:
+                    win.close()
+
+    def test_fuzzy_cache_cjk_negation_and_reset_redispatch(self) -> None:
+        import time
+        from unittest.mock import patch
+        import numpy as np
+        from PyQt6.QtWidgets import QApplication
+        from src.capture import MonitorInfo
+        from src.ocr_engine import TextBlock
+        from src.translator import TranslationWorker, _BatchMismatchError
+
+        # CJK negation flip must not hit fuzzy cache.
+        svc = TranslatorService(persist_cache=False, fuzzy_threshold=0.90)
+        try:
+            pos_cjk = "我非常喜欢这个世界上的每一个人。"
+            neg_cjk = "我非常不喜欢这个世界上的每一个人。"
+            svc._store_cache_entries("zh-CN", "vi", [(pos_cjk, "Toi rat thich.")], "off")
+            self.assertIsNone(svc._lookup_unlocked("zh-CN", "vi", neg_cjk, "off"))
+
+            # Batch of 8 items with _BatchMismatchError falls back sequentially (<= 20).
+            calls: list[int] = []
+
+            def fake_invoke(_provider: str, texts: list[str], _s: str, _t: str) -> list[str]:
+                calls.append(len(texts))
+                if len(texts) > 1:
+                    raise _BatchMismatchError("lost separator")
+                return [f"VI:{texts[0]}"]
+
+            with patch.object(svc, "_invoke_provider_batch", side_effect=fake_invoke):
+                items = [f"Line {i}" for i in range(8)]
+                out = svc._translate_remote_batch(items, "en", "vi")
+            self.assertEqual(out, [f"VI:Line {i}" for i in range(8)])
+            self.assertEqual(calls[0], 8)
+            self.assertEqual(calls[1:], [1] * 8)
+        finally:
+            svc.close()
+
+        # Worker reset with identical config_sig must clear last_dispatched_text and re-emit overlay.
+        _app = QApplication.instance() or QApplication([])
+
+        class _FakeOCR:
+            def initialize(self) -> None:
+                pass
+
+            def detect_and_group(self, *_args, **_kwargs):
+                return [TextBlock(x=10, y=10, w=120, h=30, text="Same line.")]
+
+        svc_worker = TranslatorService(persist_cache=False)
+        svc_worker._store_cache_entries("en", "vi", [("Same line.", "Cung mot dong.")], "off")
+        mon = MonitorInfo(1, 0, 0, 320, 180, True, "Mon 1")
+        worker = TranslationWorker(
+            ocr_engine=_FakeOCR(),
+            translator=svc_worker,
+            interval_seconds=0.04,
+            frame_provider=lambda _s, _b: np.full((60, 160, 3), 255, dtype=np.uint8),
+        )
+        emitted: list[list[str]] = []
+        worker.overlay_updated.connect(lambda blks: emitted.append([b.translated_text for b in blks]))
+        worker.set_source(mon)
+        worker.set_rois([(0, 0, 160, 60)])
+        worker.set_languages("en", "vi")
+        worker.start()
+
+        def _wait_for(pred, timeout=2.5):
+            deadline = time.perf_counter() + timeout
+            while time.perf_counter() < deadline:
+                _app.processEvents()
+                if pred():
+                    return True
+                time.sleep(0.02)
+            return False
+
+        try:
+            worker.set_active(True)
+            self.assertTrue(_wait_for(lambda: ["Cung mot dong."] in emitted))
+
+            # Pause, reload identical ROI (same config_sig), then restart -> must re-emit overlay.
+            emitted.clear()
+            worker.set_active(False)
+            worker.set_rois([(0, 0, 160, 60)])
+            worker.set_active(True)
+            self.assertTrue(_wait_for(lambda: ["Cung mot dong."] in emitted))
+        finally:
+            worker.stop()
+            svc_worker.close()
+
 
 if __name__ == "__main__":
     unittest.main()

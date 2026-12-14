@@ -159,6 +159,15 @@ if sys.platform == "win32":
     _KERNEL32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
     _KERNEL32.CloseHandle.restype = wintypes.BOOL
+    _USER32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+    _USER32.GetMonitorInfoW.restype = wintypes.BOOL
+    _USER32.EnumDisplayMonitors.argtypes = [
+        wintypes.HDC,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.LPARAM,
+    ]
+    _USER32.EnumDisplayMonitors.restype = wintypes.BOOL
 
 
 def _get_window_process_name(hwnd: int) -> str:
@@ -315,7 +324,7 @@ def _get_win32_primary_rects() -> list[tuple[int, int, int, int]]:
     def _callback(hmon, _hdc, _lprc, _lparam) -> bool:
         info = _MONITORINFO()
         info.cbSize = ctypes.sizeof(_MONITORINFO)
-        if ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+        if _USER32.GetMonitorInfoW(hmon, ctypes.byref(info)):
             # MONITORINFOF_PRIMARY == 1
             if info.dwFlags & 1:
                 rc = info.rcMonitor
@@ -326,7 +335,7 @@ def _get_win32_primary_rects() -> list[tuple[int, int, int, int]]:
 
     try:
         cb = MonitorEnumProc(_callback)
-        ctypes.windll.user32.EnumDisplayMonitors(None, None, cb, 0)
+        _USER32.EnumDisplayMonitors(None, None, cb, 0)
     except (AttributeError, OSError):
         return []
     return primary_rects
@@ -529,18 +538,9 @@ def grab_window_bgra_ex(
     return None, "window_capture_blocked"
 
 
-def grab_window_bgra(
-    hwnd: int,
-    max_height: int | None = None,
-) -> tuple[bytes, int, int] | None:
-    """Capture a window's isolated surface as (bgra_bytes, width, height) or None."""
-    captured, _err = grab_window_bgra_ex(hwnd, max_height=max_height)
-    return captured
-
-
 def grab_window_bgr(hwnd: int, max_height: int | None = None) -> np.ndarray | None:
     """Capture a window as a contiguous HxWx3 BGR numpy array."""
-    captured = grab_window_bgra(hwnd, max_height=max_height)
+    captured, _err = grab_window_bgra_ex(hwnd, max_height=max_height)
     if captured is None:
         return None
     bgra_bytes, w, h = captured
@@ -548,7 +548,7 @@ def grab_window_bgr(hwnd: int, max_height: int | None = None) -> np.ndarray | No
     return np.ascontiguousarray(arr[:, :, :3])
 
 
-def _capture_source_key(source: MonitorInfo | WindowInfo | None) -> tuple[str, int] | None:
+def source_key(source: MonitorInfo | WindowInfo | None) -> tuple[str, int] | None:
     if isinstance(source, MonitorInfo):
         return ("monitor", source.index)
     if isinstance(source, WindowInfo):
@@ -559,7 +559,7 @@ def _capture_source_key(source: MonitorInfo | WindowInfo | None) -> tuple[str, i
 class ScreenCaptureThread(QThread):
     """Background capture thread emitting live frames at configurable FPS (default 60)."""
 
-    frame_ready = pyqtSignal(QImage, int, int)
+    frame_ready = pyqtSignal(QImage, int, int, int)
     capture_error = pyqtSignal(str)
 
     def __init__(
@@ -579,12 +579,18 @@ class ScreenCaptureThread(QThread):
         self._paused = False
         self._frame_pending = False
         self._running = False
+        self._source_gen = 0
         self._latest_frame: tuple[tuple[str, int], bytes, int, int, float] | None = None
+
+    def source_gen(self) -> int:
+        with self._lock:
+            return self._source_gen
 
     def set_source(self, source: MonitorInfo | WindowInfo | None) -> None:
         """Switch or clear the active monitor or window capture source."""
         with self._lock:
             self._source = source
+            self._source_gen += 1
             self._frame_pending = False
             self._latest_frame = None
 
@@ -595,7 +601,7 @@ class ScreenCaptureThread(QThread):
         max_age: float = 0.25,
     ) -> np.ndarray | None:
         """Slice ROI BGR directly from latest captured BGRA buffer if fresh and matching."""
-        target_key = _capture_source_key(source)
+        target_key = source_key(source)
         if target_key is None:
             return None
 
@@ -632,6 +638,7 @@ class ScreenCaptureThread(QThread):
         clean_h = int(max_height) if max_height is not None else None
         with self._lock:
             self._max_stream_height = clean_h
+            self._source_gen += 1
             self._frame_pending = False
             self._latest_frame = None
 
@@ -666,6 +673,7 @@ class ScreenCaptureThread(QThread):
 
                 with self._lock:
                     source = self._source
+                    gen = self._source_gen
                     paused = self._paused
                     frame_interval = self._frame_interval
                     frame_pending = self._frame_pending
@@ -713,18 +721,22 @@ class ScreenCaptureThread(QThread):
                             QImage.Format.Format_RGB32,
                         ).copy()
 
-                    src_key = _capture_source_key(source)
+                    src_key = source_key(source)
+                    emitted_gen = False
                     with self._lock:
-                        if src_key is not None:
-                            self._latest_frame = (
-                                src_key,
-                                bgra_bytes,
-                                w,
-                                h,
-                                time.perf_counter(),
-                            )
-                        self._frame_pending = True
-                    self.frame_ready.emit(qimg, w, h)
+                        if self._source_gen == gen and not self._paused:
+                            if src_key is not None:
+                                self._latest_frame = (
+                                    src_key,
+                                    bgra_bytes,
+                                    w,
+                                    h,
+                                    time.perf_counter(),
+                                )
+                            self._frame_pending = True
+                            emitted_gen = True
+                    if emitted_gen:
+                        self.frame_ready.emit(qimg, w, h, gen)
                     last_error_msg = ""
                 except Exception as exc:
                     msg = str(exc)

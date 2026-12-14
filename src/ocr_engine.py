@@ -364,10 +364,6 @@ class OCREngine:
             str(t).strip().casefold() for t in (terms or []) if str(t).strip()
         }
 
-    def set_glossary(self, glossary: object) -> None:
-        """Sync protected English terms directly from the active GlossaryManager."""
-        self.set_protected_terms(glossary)
-
     def initialize(self) -> None:
         """Lazily load the ONNX RapidOCR model once with bounded CPU threads."""
         if self._ocr is None:
