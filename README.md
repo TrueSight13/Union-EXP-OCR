@@ -24,6 +24,52 @@
   - Bộ lọc thuật ngữ EN ➔ VI mã hóa (`glossaries/wuthering_waves.dat`) kèm công tắc **Character Name** (tách cache riêng cho 2 trạng thái).
 - **Giao diện song ngữ `EN` / `VI`** (mặc định `EN`).
 
+---
+
+### Cài đặt & Chạy từ mã nguồn (Windows PowerShell)
+
+> **Gợi ý:** Bạn có thể tải bản `.exe` dựng sẵn tại [Releases](https://github.com/TrueSight13/Union-EXP-OCR/releases). Tuy nhiên, nếu Windows 11 báo chặn **Smart App Control** hoặc **SmartScreen** (do bản `.exe` chưa có chữ ký số thương mại), hãy dùng cách chạy trực tiếp từ mã nguồn dưới đây — chạy qua **Python 3.12 chính chủ**, an toàn và không cần tắt bảo mật Windows.
+
+#### Bước 1 — Cài Python 3.12
+- Mở **Microsoft Store** trên Windows, tìm và cài **Python 3.12** *(khuyên dùng để không gặp cảnh báo tải file)*.
+- Hoặc tải bộ cài từ [python.org](https://www.python.org/downloads/windows/) và nhớ tích ô **Add python.exe to PATH** lúc cài.
+
+#### Bước 2 — Tải mã nguồn
+- Bấm nút **Code ➔ Download ZIP** trên GitHub rồi giải nén ra một thư mục (ví dụ `D:\Union-EXP-OCR`), hoặc chạy `git clone https://github.com/TrueSight13/Union-EXP-OCR.git`.
+
+#### Bước 3 — Tạo môi trường ảo & cài thư viện (chỉ làm 1 lần đầu)
+- Mở thư mục vừa giải nén ➔ chuột phải vào khoảng trống ➔ chọn **Open in Terminal** (PowerShell) và chạy:
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+#### Bước 4 — Mở ứng dụng (chọn 1 trong 2 cách)
+
+**Cách A — Chạy trực tiếp bằng lệnh PowerShell:**
+```powershell
+# Mở thẳng cửa sổ ứng dụng (không hiện khung đen terminal)
+.\.venv\Scripts\pythonw.exe main.py
+
+# Hoặc mở kèm cửa sổ terminal để xem log khi cần
+.\.venv\Scripts\python.exe main.py
+```
+
+**Cách B — Tạo Shortcut bấm đúp ngoài Desktop (giống file `.exe`, không cần gõ lệnh mỗi lần):**
+1. Chuột phải ngoài **Desktop** ➔ **New** ➔ **Shortcut**.
+2. Ở ô **Location**, nhập *(thay `D:\Union-EXP-OCR` bằng thư mục thực tế của bạn)*:
+   ```text
+   "D:\Union-EXP-OCR\.venv\Scripts\pythonw.exe" "D:\Union-EXP-OCR\main.py"
+   ```
+3. Đặt tên **`Union EXP OCR`** ➔ bấm **Finish**.
+4. Chuột phải vào Shortcut vừa tạo ➔ **Properties**:
+   - Ô **Start in**: nhập `"D:\Union-EXP-OCR"`
+   - Bấm **Change Icon...** ➔ chọn `D:\Union-EXP-OCR\assets\app_icon.ico` ➔ **OK**.
+
+> **Lưu ý:** Cách chạy từ mã nguồn (gồm cả Shortcut ngoài Desktop) vẫn cần giữ **Python 3.12** đã cài trên máy; không gỡ Python sau khi tạo Shortcut.
+
+---
+
 ### Công nghệ sử dụng
 - Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `requests`, SQLite, PyInstaller.
 
@@ -39,23 +85,13 @@
 └── requirements.txt         # Thư viện Python
 ```
 
-### Cài đặt & Chạy từ mã nguồn (Windows PowerShell)
+### Kiểm thử (Dành cho lập trình viên)
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
-```
-
-### Kiểm thử & Đóng gói `.exe`
-```powershell
-# Kiểm tra nhanh + Unit test
+# Kiểm tra nhanh vệ sinh mã nguồn + Unit test
 .\.venv\Scripts\python.exe scripts\check_hygiene.py; .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
 # Tự kiểm tra toàn hệ thống
 .\.venv\Scripts\python.exe main.py --self-test "$env:TEMP\union_exp_ocr_selftest.log"
-
-# Đóng gói bản Windows .exe (tạo thư mục trong dist\)
-.\build_exe.bat --no-pause
 ```
 
 ---
@@ -79,26 +115,74 @@ python -m venv .venv
   - Bundled encrypted EN ➔ VI glossary (`glossaries/wuthering_waves.dat`) with **Character Name** toggle and isolated cache keys.
 - **Bilingual UI (`EN` / `VI`)** (defaults to `EN`).
 
-### Tech Stack
-- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `requests`, SQLite, PyInstaller.
+---
 
 ### Setup & Run from Source (Windows PowerShell)
+
+> **Tip:** Prebuilt `.exe` packages are available on [Releases](https://github.com/TrueSight13/Union-EXP-OCR/releases). However, if Windows 11 blocks the prebuilt `.exe` with **Smart App Control** or **SmartScreen** (because it is unsigned), run the app directly from source below using the official signed **Python 3.12** runtime—no need to disable Windows security.
+
+#### Step 1 — Install Python 3.12
+- Install **Python 3.12** from the **Microsoft Store** *(recommended, zero download prompts)*.
+- Or download from [python.org](https://www.python.org/downloads/windows/) with **Add python.exe to PATH** checked.
+
+#### Step 2 — Download Source Code
+- Click **Code ➔ Download ZIP** on GitHub and extract it to a folder (e.g., `D:\Union-EXP-OCR`), or run `git clone https://github.com/TrueSight13/Union-EXP-OCR.git`.
+
+#### Step 3 — Create Virtual Environment & Install Dependencies (first time only)
+- Open the extracted folder ➔ right-click an empty area ➔ select **Open in Terminal** (PowerShell) and run:
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+#### Step 4 — Launch the App (choose Option A or B)
+
+**Option A — Run via PowerShell:**
+```powershell
+# Launch directly without a console window
+.\.venv\Scripts\pythonw.exe main.py
+
+# Or launch with a console window to view logs
 .\.venv\Scripts\python.exe main.py
 ```
 
-### Test & Build `.exe`
+**Option B — Create a Desktop Shortcut (double-click like an `.exe`):**
+1. Right-click your **Desktop** ➔ **New** ➔ **Shortcut**.
+2. Set **Location** to *(replace `D:\Union-EXP-OCR` with your actual folder path)*:
+   ```text
+   "D:\Union-EXP-OCR\.venv\Scripts\pythonw.exe" "D:\Union-EXP-OCR\main.py"
+   ```
+3. Name it **`Union EXP OCR`** ➔ click **Finish**.
+4. Right-click the new shortcut ➔ **Properties**:
+   - Set **Start in** to `"D:\Union-EXP-OCR"`
+   - Click **Change Icon...** ➔ browse to `D:\Union-EXP-OCR\assets\app_icon.ico` ➔ **OK**.
+
+> **Note:** Running from source (including the Desktop Shortcut) still requires **Python 3.12** to remain installed on your machine.
+
+---
+
+### Tech Stack
+- Python 3.12, PyQt6, `mss`, OpenCV, NumPy, `rapidocr-onnxruntime`, `requests`, SQLite, PyInstaller.
+
+### Project Structure
+```text
+├── main.py                  # PyQt6 entry point & main window
+├── src/                     # Core modules (capture, ocr_engine, translator, glossary, overlay_widget, selftest)
+├── assets/                  # Application icons
+├── glossaries/              # Encrypted glossary (.dat)
+├── scripts/                 # Source hygiene checks
+├── tests/                   # Unit tests
+├── build_exe.bat            # 5-step Windows .exe packager (PyInstaller)
+└── requirements.txt         # Python dependencies
+```
+
+### Testing (Developers)
 ```powershell
 # Hygiene check + Unit tests
 .\.venv\Scripts\python.exe scripts\check_hygiene.py; .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 
-# Self-test
+# Full self-test
 .\.venv\Scripts\python.exe main.py --self-test "$env:TEMP\union_exp_ocr_selftest.log"
-
-# Build Windows .exe (output under dist\)
-.\build_exe.bat --no-pause
 ```
 
 ## License
