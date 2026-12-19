@@ -13,7 +13,6 @@ if str(PROJECT_ROOT) not in sys.path:
 _DRIVE_URL_RE = re.compile(
     r"https?://(?:docs|drive)\.google\.com/(?:spreadsheets/d|file/d)/([A-Za-z0-9_-]{15,})"
 )
-_ALLOWED_DUMMY_DRIVE_IDS = frozenset({"AbCdEfGhIjKlMnOpQrStUvWxYz12345"})
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
@@ -95,10 +94,10 @@ def _check_no_source_leaks() -> list[str]:
         except Exception as exc:
             errors.append(f"Could not read {file_path}: {exc}")
             continue
-        for match in _DRIVE_URL_RE.finditer(text):
-            file_id = match.group(1)
-            if file_id not in _ALLOWED_DUMMY_DRIVE_IDS:
-                errors.append(f"Possible Google Drive/Sheets URL leak in {file_path.relative_to(PROJECT_ROOT)}")
+        for _match in _DRIVE_URL_RE.finditer(text):
+            errors.append(
+                f"Possible Google Drive/Sheets URL leak in {file_path.relative_to(PROJECT_ROOT)}"
+            )
 
     return errors
 

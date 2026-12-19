@@ -2,14 +2,12 @@
 setlocal
 cd /d "%~dp0"
 
-set "DO_SYNC=0"
 set "NO_PAUSE=0"
 set "DO_ZIP=0"
 set "SKIP_PRECHECK=0"
 
 :parse_args
 if "%~1"=="" goto :args_done
-if /I "%~1"=="--sync" set "DO_SYNC=1"
 if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
 if /I "%~1"=="--zip" set "DO_ZIP=1"
 if /I "%~1"=="--skip-precheck" set "SKIP_PRECHECK=1"
@@ -30,7 +28,7 @@ if not exist "%PYINSTALLER_EXE%" (
     exit /b 1
 )
 
-set "APP_VER=1.0.4"
+set "APP_VER=1.0.5"
 for /f "delims=" %%V in ('%PYTHON_EXE% -c "import re; print(re.search(r'APP_VERSION[^=\n]*=\s*\x22([^\x22]+)\x22', open('main.py', encoding='utf-8').read()).group(1))"') do set "APP_VER=%%V"
 set "APP_NAME=Union EXP OCR v%APP_VER%"
 
@@ -62,22 +60,10 @@ if "%SKIP_PRECHECK%"=="0" (
     echo   [1/5] Bo qua pre-check ^(--skip-precheck^).
 )
 
-if "%DO_SYNC%"=="1" (
-    echo.
-    echo   [2/5] Dong bo bo loc tu Google Drive -^> glossaries\wuthering_waves.dat ...
-    "%PYTHON_EXE%" src\glossary.py --sync-drive
-    if errorlevel 1 (
-        echo [ERROR] Dong bo bo loc that bai!
-        if "%NO_PAUSE%"=="0" pause
-        exit /b 1
-    )
-) else (
-    echo.
-    echo   [2/5] Bo qua sync Drive ^(dung glossaries\wuthering_waves.dat hien co^).
-)
-
+echo.
+echo   [2/5] Kiem tra bo loc ma hoa glossaries\wuthering_waves.dat ...
 if not exist "glossaries\wuthering_waves.dat" (
-    echo [ERROR] Thieu glossaries\wuthering_waves.dat! Hay chay: %~nx0 --sync
+    echo [ERROR] Thieu glossaries\wuthering_waves.dat! Hay cap nhat bo loc bang update_glossary.bat "duong_dan_xlsx" truoc.
     if "%NO_PAUSE%"=="0" pause
     exit /b 1
 )

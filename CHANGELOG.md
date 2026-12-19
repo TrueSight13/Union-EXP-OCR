@@ -4,6 +4,14 @@ Mọi thay đổi đáng chú ý của dự án được ghi nhận tại đây.
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-19
+- **Đồng bộ bộ lọc từ điển (`src/glossary.py`, `update_glossary.bat`, `build_exe.bat`):**
+  - Bỏ 2 luồng cập nhật cũ (tải Google Drive / `source_url.txt` / cờ `--sync` và tự quét file trong thư mục gốc), chỉ giữ một luồng ngoại tuyến nhận đường dẫn file bảng tính cục bộ truyền trực tiếp mỗi lần cập nhật.
+  - Cập nhật bộ lọc mã hóa `glossaries/wuthering_waves.dat` lên **461 khái niệm / 543 biến thể** (`130 character`, `331 general`, hash `f51c9dc7e1ee`).
+- **Sửa lỗi vẽ vùng & dọn vệ sinh (`src/overlay_widget.py`, `main.py`, `scripts/check_hygiene.py`, `src/translator.py`):**
+  - Bổ sung tín hiệu `draw_mode_ended` để luôn tạm dừng luồng chụp khi hủy hoặc kết thúc thao tác vẽ vùng không hợp lệ lúc chưa dịch, đồng thời gỡ bỏ import `QBrush` dư thừa và tham số `source_lang` không còn dùng.
+  - Siết chặt `scripts/check_hygiene.py` (bỏ ngoại lệ dummy Drive ID để chặn mọi URL Google Drive/Sheets xuất hiện trong mã nguồn).
+
 ## [1.0.4] - 2026-12-15
 - **Sửa lỗi ổn định & đồng bộ luồng (`translator.py`, `main.py`, `overlay_widget.py`, `capture.py`, `glossary.py`):**
   - Xóa `last_dispatched_text` vô điều kiện khi reset luồng dịch để bản dịch hiển thị lại ngay sau khi nạp mốc `Q` hoặc đổi cửa sổ có cùng tọa độ ROI.

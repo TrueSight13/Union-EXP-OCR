@@ -1373,13 +1373,47 @@ class TestCoreWorkflow(unittest.TestCase):
             self.assertTrue(ok_res.ok)
             before_count = gm.info()["concept_count"]
 
+            empty_res = gm.sync_from_local("")
+            self.assertFalse(empty_res.ok)
+            self.assertEqual(gm.info()["concept_count"], before_count)
+
+            # A valid .xlsx with no enabled glossary rows must NOT wipe the existing .dat file.
+            import openpyxl
+
+            before_bytes = snap_path.read_bytes()
+            empty_xlsx = root / "empty_notes.xlsx"
+            wb_empty = openpyxl.Workbook()
+            ws_empty = wb_empty.active
+            ws_empty.title = "Notes"
+            ws_empty.append(["Random sheet without glossary headers"])
+            wb_empty.save(str(empty_xlsx))
+            wb_empty.close()
+            blank_res = gm.sync_from_local(empty_xlsx)
+            self.assertFalse(blank_res.ok)
+            self.assertEqual(gm.info()["concept_count"], before_count)
+            self.assertEqual(snap_path.read_bytes(), before_bytes)
+
+            # Trailing notes sheet with non-empty D5 must NOT override global_mode="han_vi".
+            mode_xlsx = root / "mode_with_notes.xlsx"
+            _build_selftest_glossary_workbook(mode_xlsx, global_mode_label="Ép toàn bộ Hán–Việt")
+            wb_mode = openpyxl.load_workbook(str(mode_xlsx))
+            ws_notes = wb_mode.create_sheet("Changelog")
+            ws_notes.cell(row=5, column=4, value="Updated notes")
+            wb_mode.save(str(mode_xlsx))
+            wb_mode.close()
+            mode_res = gm.sync_from_local(mode_xlsx)
+            self.assertTrue(mode_res.ok)
+            self.assertEqual(gm.info()["global_mode"], "han_vi")
+
             with patch.object(gm, "save_snapshot", return_value=None):
                 fail_res = gm.sync_from_local(xlsx_path)
             self.assertFalse(fail_res.ok)
-            self.assertEqual(gm.info()["concept_count"], before_count)
+            self.assertEqual(gm.info()["global_mode"], "han_vi")
 
     def test_esc_restores_fullscreen_roi_and_pauses_idle_capture(self) -> None:
         from unittest.mock import patch
+        from PyQt6.QtCore import QEvent, QPointF, Qt
+        from PyQt6.QtGui import QFocusEvent, QMouseEvent
         from PyQt6.QtWidgets import QApplication
         from main import MainWindow
         from src.capture import MonitorInfo
@@ -1416,6 +1450,40 @@ class TestCoreWorkflow(unittest.TestCase):
                     self.assertTrue(win._capture_thread.is_paused())
                     self.assertTrue(win.preview_widget._is_full_screen_roi())
                     self.assertEqual(win.preview_widget.get_rois(), [(0, 0, 1920, 1080)])
+
+                    # Tiny accidental click (< 10px) exits draw mode and pauses idle capture.
+                    win.preview_widget.enter_draw_region_mode()
+                    self.assertFalse(win._capture_thread.is_paused())
+                    press = QMouseEvent(
+                        QEvent.Type.MouseButtonPress,
+                        QPointF(100, 100),
+                        QPointF(100, 100),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.LeftButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    )
+                    release = QMouseEvent(
+                        QEvent.Type.MouseButtonRelease,
+                        QPointF(102, 102),
+                        QPointF(102, 102),
+                        Qt.MouseButton.LeftButton,
+                        Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier,
+                    )
+                    win.preview_widget.mousePressEvent(press)
+                    win.preview_widget.mouseReleaseEvent(release)
+                    self.assertTrue(win._capture_thread.is_paused())
+                    self.assertTrue(win.preview_widget._is_full_screen_roi())
+
+                    # Alt+Tab / focusOutEvent during drag exits draw mode and pauses idle capture.
+                    win.preview_widget.enter_draw_region_mode()
+                    self.assertFalse(win._capture_thread.is_paused())
+                    win.preview_widget.mousePressEvent(press)
+                    win.preview_widget.focusOutEvent(
+                        QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.ActiveWindowFocusReason)
+                    )
+                    self.assertTrue(win._capture_thread.is_paused())
+                    self.assertTrue(win.preview_widget._is_full_screen_roi())
                 finally:
                     win.close()
 

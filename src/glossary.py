@@ -1,4 +1,4 @@
-"""EN -> VI game glossary engine (Excel/Drive sync, LTG1 encrypted .dat storage, regex compiler)."""
+"""EN -> VI game glossary engine (explicit local workbook sync, LTG1 encrypted .dat storage, regex compiler)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import hmac
-import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +13,6 @@ import re
 import sys
 import threading
 import zlib
-import requests
 
 ZIP_MAGIC: bytes = b"PK\x03\x04"
 ENCRYPTED_GLOSSARY_MAGIC: bytes = b"LTG1"
@@ -23,49 +21,6 @@ _GLOSSARY_MAC_LEN: int = 16
 GROUP_KEYS: tuple[str, ...] = ("character", "general")
 
 _EXISTING_TOKEN_RE = re.compile(r"ZXQ(\d+)ZXQ", re.IGNORECASE)
-_LOCAL_YYMMDD_XLSX_RE = re.compile(r"^(\d{6})_.*\.xlsx$", re.IGNORECASE)
-_DRIVE_ID_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"/spreadsheets/d/([A-Za-z0-9_-]{10,})"),
-    re.compile(r"/file/d/([A-Za-z0-9_-]{10,})"),
-    re.compile(r"/d/([A-Za-z0-9_-]{10,})"),
-    re.compile(r"[?&]id=([A-Za-z0-9_-]{10,})"),
-)
-_USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/124.0.0.0 Safari/537.36"
-)
-
-
-def _load_dev_drive_url() -> str:
-    """Read dev-only Drive URL from glossaries/source_url.txt when running unbundled."""
-    if getattr(sys, "frozen", False):
-        return ""
-    url_file = Path(__file__).resolve().parent.parent / "glossaries" / "source_url.txt"
-    if not url_file.is_file():
-        return ""
-    try:
-        for line in url_file.read_text(encoding="utf-8").splitlines():
-            clean = line.strip()
-            if clean:
-                return clean
-    except OSError:
-        pass
-    return ""
-
-
-def _save_dev_drive_url(url: str) -> None:
-    """Persist dev-only Drive URL atomically into glossaries/source_url.txt when unbundled."""
-    if getattr(sys, "frozen", False):
-        return
-    clean = (url or "").strip()
-    if not clean:
-        return
-    url_file = Path(__file__).resolve().parent.parent / "glossaries" / "source_url.txt"
-    url_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = url_file.with_suffix(".tmp")
-    tmp_path.write_text(clean + "\n", encoding="utf-8")
-    os.replace(str(tmp_path), str(url_file))
 
 
 def get_glossary_snapshot_path() -> Path:
@@ -76,35 +31,6 @@ def get_glossary_snapshot_path() -> Path:
         else Path(__file__).resolve().parent.parent
     )
     return base_dir / "glossaries" / "wuthering_waves.dat"
-
-
-def _get_fallback_glossary_path() -> Path:
-    """Fallback user-writable encrypted .dat glossary path under %LOCALAPPDATA%."""
-    local_app = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(local_app) / "UnionEXPOCR" / "glossaries" / "wuthering_waves.dat"
-
-
-def find_latest_local_xlsx(search_dir: str | Path | None = None) -> Path | None:
-    """Locate the newest YYMMDD_*.xlsx workbook in the workspace root (ignoring temp files)."""
-    root = Path(search_dir) if search_dir is not None else Path(__file__).resolve().parent.parent
-    if not root.is_dir():
-        return None
-    candidates: list[tuple[str, float, Path]] = []
-    for entry in root.iterdir():
-        if not entry.is_file() or entry.name.startswith("~$"):
-            continue
-        match = _LOCAL_YYMMDD_XLSX_RE.match(entry.name)
-        if not match:
-            continue
-        try:
-            mtime = entry.stat().st_mtime
-        except OSError:
-            mtime = 0.0
-        candidates.append((match.group(1), mtime, entry))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return candidates[0][2]
 
 
 def _derive_glossary_key() -> bytes:
@@ -127,9 +53,12 @@ def _xor_keystream(data: bytes, key: bytes, nonce: bytes) -> bytes:
     while offset < total:
         block = hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest()
         chunk_len = min(len(block), total - offset)
-        for i in range(chunk_len):
-            out[offset + i] = data[offset + i] ^ block[i]
-        offset += chunk_len
+        end = offset + chunk_len
+        xored = int.from_bytes(data[offset:end], "big") ^ int.from_bytes(
+            block[:chunk_len], "big"
+        )
+        out[offset:end] = xored.to_bytes(chunk_len, "big")
+        offset = end
         counter += 1
     return bytes(out)
 
@@ -235,24 +164,9 @@ def load_glossary_snapshot_file(path: Path) -> dict:
     return decrypt_glossary_bytes(raw_bytes)
 
 
-def extract_drive_file_id(url: str) -> str | None:
-    """Extract Google Drive / Sheets document ID from common URL formats."""
-    clean = (url or "").strip()
-    if not clean:
-        return None
-    low = clean.lower()
-    if "docs.google.com" not in low and "drive.google.com" not in low:
-        return None
-    for pattern in _DRIVE_ID_PATTERNS:
-        match = pattern.search(clean)
-        if match:
-            return match.group(1)
-    return None
-
-
 @dataclass(frozen=True)
 class GlossarySyncResult:
-    """Result returned after a Drive or local Excel glossary synchronization."""
+    """Result returned after a local Excel glossary synchronization."""
 
     ok: bool
     message_vi: str
@@ -409,9 +323,17 @@ def _resolve_group_key(raw_group: str) -> str:
     return "general"
 
 
-def _parse_xlsx_source(source: io.BytesIO | Path | str) -> dict:
-    """Open .xlsx in read_only + data_only mode and build sanitized schema_version=3 EN->VI snapshot."""
+def parse_xlsx_file(path: Path | str) -> dict:
+    """Validate local .xlsx file header and parse in read_only + data_only mode."""
     import openpyxl
+
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError("Missing Excel workbook")
+    with target.open("rb") as fh:
+        header = fh.read(4)
+    if not header.startswith(ZIP_MAGIC):
+        raise ValueError("File is not a valid XLSX archive")
 
     groups: dict[str, dict[str, dict[str, str]]] = {
         "character": {"map_cs": {}, "map_ci": {}},
@@ -421,7 +343,7 @@ def _parse_xlsx_source(source: io.BytesIO | Path | str) -> dict:
     general_concepts = 0
     global_mode = "toggle"
 
-    wb = openpyxl.load_workbook(source, read_only=True, data_only=True)
+    wb = openpyxl.load_workbook(target, read_only=True, data_only=True)
     try:
         data_sheets: list[tuple[str, int, dict[str, int]]] = []
         for sheet_name in wb.sheetnames:
@@ -445,7 +367,9 @@ def _parse_xlsx_source(source: io.BytesIO | Path | str) -> dict:
             if cols is not None and header_idx >= 1:
                 data_sheets.append((sheet_name, header_idx, cols))
             elif d5_raw:
-                global_mode = _parse_global_mode(d5_raw)
+                parsed_mode = _parse_global_mode(d5_raw)
+                if parsed_mode != "toggle":
+                    global_mode = parsed_mode
 
         for sheet_name, header_idx, cols in data_sheets:
             ws = wb[sheet_name]
@@ -544,29 +468,6 @@ def _parse_xlsx_source(source: io.BytesIO | Path | str) -> dict:
         "general_term_count": gen_terms,
         "groups": sorted_groups,
     }
-
-
-def parse_xlsx_bytes(data: bytes) -> dict:
-    """Validate ZIP/XLSX signature and parse Excel bytes cleanly."""
-    if not data or not data.startswith(ZIP_MAGIC):
-        raise ValueError("Invalid XLSX header")
-    buf = io.BytesIO(data)
-    try:
-        return _parse_xlsx_source(buf)
-    finally:
-        buf.close()
-
-
-def parse_xlsx_file(path: Path | str) -> dict:
-    """Validate local .xlsx file header and parse in read-only mode."""
-    target = Path(path)
-    if not target.is_file():
-        raise FileNotFoundError("Missing Excel workbook")
-    with target.open("rb") as fh:
-        header = fh.read(4)
-    if not header.startswith(ZIP_MAGIC):
-        raise ValueError("File is not a valid XLSX archive")
-    return _parse_xlsx_source(target)
 
 
 def _compile_boundary_regex(
@@ -753,15 +654,7 @@ class GlossaryManager:
             meipass = getattr(sys, "_MEIPASS", None)
             if meipass:
                 _add(Path(meipass) / "glossaries" / "wuthering_waves.dat")
-        _add(_get_fallback_glossary_path())
         return paths
-
-    def _write_candidate_paths(self) -> list[Path]:
-        if self._preferred_path is not None:
-            return [self._preferred_path]
-        primary = get_glossary_snapshot_path()
-        fallback = _get_fallback_glossary_path()
-        return [primary] if primary == fallback else [primary, fallback]
 
     def load_local_snapshot(self) -> bool:
         """Load encrypted LTG1 .dat snapshot from disk or bundled PyInstaller resources."""
@@ -784,58 +677,21 @@ class GlossaryManager:
     def save_snapshot(self, payload: dict) -> Path | None:
         """Atomically persist sanitized glossary strictly as encrypted LTG1 .dat bytes."""
         blob = encrypt_glossary_payload(payload)
-        for candidate in self._write_candidate_paths():
-            tmp_path = candidate.with_suffix(".tmp")
-            try:
-                candidate.parent.mkdir(parents=True, exist_ok=True)
-                tmp_path.write_bytes(blob)
-                os.replace(str(tmp_path), str(candidate))
-                with self._lock:
-                    self._active_snapshot_path = candidate
-                return candidate
-            except (PermissionError, OSError):
-                try:
-                    if tmp_path.exists():
-                        tmp_path.unlink()
-                except OSError:
-                    pass
-        return None
-
-    def _download_drive_xlsx(
-        self,
-        url: str,
-        *,
-        session: requests.Session | None = None,
-        timeout: float = 10.0,
-    ) -> bytes | None:
-        file_id = extract_drive_file_id(url)
-        if not file_id:
-            return None
-
-        endpoints = (
-            f"https://docs.google.com/spreadsheets/d/{file_id}/export?format=xlsx",
-            f"https://drive.google.com/uc?export=download&id={file_id}",
-        )
-        own_session = session is None
-        sess = session or requests.Session()
-        if own_session:
-            sess.headers.update({"User-Agent": _USER_AGENT})
+        target = self._preferred_path or get_glossary_snapshot_path()
+        tmp_path = target.with_suffix(".tmp")
         try:
-            for endpoint in endpoints:
-                try:
-                    resp = sess.get(
-                        endpoint, timeout=timeout, allow_redirects=True
-                    )
-                except requests.RequestException:
-                    continue
-                if resp.status_code == 200 and resp.content.startswith(ZIP_MAGIC):
-                    return bytes(resp.content)
-        finally:
-            if own_session:
-                try:
-                    sess.close()
-                except Exception:
-                    pass
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path.write_bytes(blob)
+            os.replace(str(tmp_path), str(target))
+            with self._lock:
+                self._active_snapshot_path = target
+            return target
+        except (PermissionError, OSError):
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
         return None
 
     def _result_from_compiled(
@@ -864,129 +720,51 @@ class GlossaryManager:
             used_fallback=used_fallback,
         )
 
-    def sync_from_drive(
-        self,
-        url: str,
-        session: requests.Session | None = None,
-        timeout: float = 10.0,
-    ) -> GlossarySyncResult:
-        """Download .xlsx from Google Drive/Sheets into sanitized .dat; never store source URL."""
-        clean_url = (url or "").strip()
-        if not extract_drive_file_id(clean_url):
+    def sync_from_local(self, xlsx_path: str | Path) -> GlossarySyncResult:
+        """Compile an explicit local .xlsx workbook directly into encrypted LTG1 .dat snapshot."""
+        def _fail(msg_vi: str, msg_en: str) -> GlossarySyncResult:
             with self._lock:
                 c = self._compiled
             return self._result_from_compiled(
                 ok=False,
-                message_vi="Link nguồn không hợp lệ — giữ nguyên từ điển hiện tại",
-                message_en="Invalid source link — keeping current glossary",
+                message_vi=msg_vi,
+                message_en=msg_en,
                 source_mode="bundled",
                 used_fallback=c.term_count > 0,
                 compiled=c,
             )
 
-        data = self._download_drive_xlsx(clean_url, session=session, timeout=timeout)
-        if data is None:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không thể tải từ Drive (link hạn chế hoặc lỗi mạng) — đang dùng bản lưu cục bộ",
-                message_en="Unable to download from Drive (restricted link or network error) — using local snapshot",
-                source_mode="bundled",
-                used_fallback=True,
-                compiled=c,
-            )
-
-        try:
-            payload = parse_xlsx_bytes(data)
-            compiled = _compile_snapshot(payload)
-        except Exception:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Tệp tải về bị lỗi cấu trúc Excel — đang dùng bản lưu cục bộ",
-                message_en="Downloaded file is not a valid glossary workbook — using local snapshot",
-                source_mode="bundled",
-                used_fallback=True,
-                compiled=c,
-            )
-
-        if self.save_snapshot(payload) is None:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không thể ghi tệp từ điển .dat — giữ nguyên bản hiện tại",
-                message_en="Failed to write .dat glossary file — keeping current glossary",
-                source_mode="bundled",
-                used_fallback=c.term_count > 0,
-                compiled=c,
-            )
-        with self._lock:
-            self._compiled = compiled
-
-        return self._result_from_compiled(
-            ok=True,
-            message_vi=f"Đã đồng bộ từ điển ({compiled.concept_count} khái niệm / {compiled.term_count} biến thể)",
-            message_en=f"Synced glossary ({compiled.concept_count} concepts / {compiled.term_count} terms)",
-            source_mode="bundled",
-            used_fallback=False,
-            compiled=compiled,
-        )
-
-    def sync_from_local(self, xlsx_path: str | Path | None = None) -> GlossarySyncResult:
-        """Compile local .xlsx workbook directly into encrypted LTG1 .dat snapshot."""
         clean_arg = str(xlsx_path or "").strip()
-        target = Path(clean_arg) if clean_arg else find_latest_local_xlsx()
-        if target is None:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không tìm thấy file Excel cục bộ — đang dùng bản lưu cục bộ",
-                message_en="No local Excel workbook found — using current glossary",
-                source_mode="bundled",
-                used_fallback=c.term_count > 0,
-                compiled=c,
+        if not clean_arg:
+            return _fail(
+                "Chưa truyền đường dẫn file bảng tính nguồn — giữ nguyên từ điển hiện tại",
+                "Missing local workbook path — keeping current glossary",
             )
 
         try:
-            payload = parse_xlsx_file(target)
+            payload = parse_xlsx_file(Path(clean_arg))
             compiled = _compile_snapshot(payload)
         except FileNotFoundError:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không tìm thấy file Excel cục bộ — đang dùng bản lưu cục bộ",
-                message_en="Local Excel file not found — using current glossary",
-                source_mode="bundled",
-                used_fallback=c.term_count > 0,
-                compiled=c,
+            return _fail(
+                "Không tìm thấy file Excel cục bộ — đang dùng bản lưu cục bộ",
+                "Local Excel file not found — using current glossary",
             )
         except Exception:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không thể đọc file Excel cục bộ — đang dùng bản lưu cục bộ",
-                message_en="Failed to read local Excel file — using current glossary",
-                source_mode="bundled",
-                used_fallback=c.term_count > 0,
-                compiled=c,
+            return _fail(
+                "Không thể đọc file Excel cục bộ — đang dùng bản lưu cục bộ",
+                "Failed to read local Excel file — using current glossary",
+            )
+
+        if compiled.term_count <= 0:
+            return _fail(
+                "File bảng tính không có thuật ngữ hợp lệ nào đang bật — giữ nguyên từ điển hiện tại",
+                "Workbook contains no enabled glossary terms — keeping current glossary",
             )
 
         if self.save_snapshot(payload) is None:
-            with self._lock:
-                c = self._compiled
-            return self._result_from_compiled(
-                ok=False,
-                message_vi="Không thể ghi tệp từ điển .dat — giữ nguyên bản hiện tại",
-                message_en="Failed to write .dat glossary file — keeping current glossary",
-                source_mode="bundled",
-                used_fallback=c.term_count > 0,
-                compiled=c,
+            return _fail(
+                "Không thể ghi tệp từ điển .dat — giữ nguyên bản hiện tại",
+                "Failed to write .dat glossary file — keeping current glossary",
             )
         with self._lock:
             self._compiled = compiled
@@ -1005,10 +783,8 @@ class GlossaryManager:
         text: str,
         *,
         translate_character_names: bool = False,
-        source_lang: str = "en",
     ) -> tuple[str, list[tuple[str, str]]]:
         """Replace EN glossary terms with ZXQ{i}ZXQ tokens (longest-match first, character/general aware)."""
-        del source_lang
         if not text:
             return text, []
 
@@ -1104,7 +880,7 @@ class GlossaryManager:
 
 
 def _cli_main(argv: list[str] | None = None) -> int:
-    """Developer CLI to compile Excel/Drive glossary directly into encrypted LTG1 .dat."""
+    """Developer CLI to compile an explicit local Excel glossary into encrypted LTG1 .dat."""
     import argparse
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -1114,23 +890,13 @@ def _cli_main(argv: list[str] | None = None) -> int:
             pass
 
     parser = argparse.ArgumentParser(
-        description="Sync EN -> VI Wuthering Waves glossary directly into encrypted .dat snapshot."
+        description="Sync EN -> VI Wuthering Waves glossary from an explicit local workbook into encrypted .dat snapshot."
     )
     parser.add_argument(
         "--sync-local",
-        nargs="?",
-        const="",
         default=None,
         metavar="XLSX_PATH",
-        help="Compile local .xlsx (or newest YYMMDD_*.xlsx in workspace) into glossaries/wuthering_waves.dat.",
-    )
-    parser.add_argument(
-        "--sync-drive",
-        nargs="?",
-        const="",
-        default=None,
-        metavar="URL",
-        help="Download .xlsx from Google Drive/Sheets URL into glossaries/wuthering_waves.dat.",
+        help="Compile explicit local .xlsx workbook path into glossaries/wuthering_waves.dat.",
     )
     parser.add_argument(
         "--find",
@@ -1150,13 +916,7 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
     mgr = GlossaryManager()
     if args.sync_local is not None:
-        res = mgr.sync_from_local(args.sync_local or None)
-    elif args.sync_drive is not None:
-        explicit_url = args.sync_drive.strip()
-        target_url = explicit_url or _load_dev_drive_url()
-        res = mgr.sync_from_drive(target_url)
-        if res.ok and explicit_url:
-            _save_dev_drive_url(explicit_url)
+        res = mgr.sync_from_local(args.sync_local)
     else:
         parser.print_help()
         return 0

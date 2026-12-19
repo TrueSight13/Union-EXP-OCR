@@ -17,7 +17,6 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PyQt6.QtGui import (
     QAction,
-    QBrush,
     QColor,
     QCursor,
     QFont,
@@ -80,7 +79,7 @@ _STATUS_COLORS: dict[str, tuple[str, str]] = {
 }
 
 APP_DISPLAY_NAME: str = "Union EXP OCR"
-APP_VERSION: str = "1.0.4"
+APP_VERSION: str = "1.0.5"
 FPS_VALUES: list[int] = [60, 45, 30, 15]
 RESOLUTION_PRESETS: tuple[int, ...] = (2160, 1440, 1080, 720, 480)
 UNIFORM_CTRL_WIDTH: int = 104
@@ -1470,6 +1469,7 @@ class MainWindow(QMainWindow):
         self.preview_widget.exclude_rois_changed.connect(self._on_exclude_rois_changed)
         self.preview_widget.clear_all_requested.connect(self._on_clear_roi)
         self.preview_widget.draw_mode_requested.connect(self._on_draw_mode_requested)
+        self.preview_widget.draw_mode_ended.connect(self._on_draw_mode_ended)
         self.preview_widget.fullscreen_toggle_requested.connect(self._toggle_fullscreen)
         self.preview_widget.installEventFilter(self)
         self._capture_thread.frame_ready.connect(
@@ -2296,6 +2296,10 @@ class MainWindow(QMainWindow):
         if self._is_translating or self.preview_widget._frame is None:
             self._capture_thread.set_paused(False)
 
+    def _on_draw_mode_ended(self) -> None:
+        if not self._is_translating:
+            self._capture_thread.set_paused(True)
+
     def _on_languages_changed(self) -> None:
         src = str(self.src_lang_combo.currentData() or "auto")
         tgt = str(self.tgt_lang_combo.currentData() or "vi")
@@ -2411,8 +2415,6 @@ class MainWindow(QMainWindow):
         if QApplication.activePopupWidget() is not None:
             return
         if self.preview_widget.cancel_active_interaction():
-            if not self._is_translating:
-                self._capture_thread.set_paused(True)
             return
         self._exit_fullscreen()
 

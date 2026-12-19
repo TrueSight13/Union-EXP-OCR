@@ -796,7 +796,6 @@ class TranslatorService:
             payload_text, gmap = glossary.protect_text(
                 normalized,
                 translate_character_names=char_on,
-                source_lang=source_lang,
             )
 
         translated = self._translate_remote_single(
@@ -912,7 +911,6 @@ class TranslatorService:
                     prot, gmap = glossary.protect_text(
                         norm,
                         translate_character_names=char_on,
-                        source_lang=source_lang,
                     )
                     protected_payloads.append(prot)
                     mappings.append(gmap)

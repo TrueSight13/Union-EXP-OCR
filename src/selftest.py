@@ -245,19 +245,13 @@ def run_self_test(log_path: str) -> int:
             assert _clean_ocr_text("thisfascinating?", prot_terms) == "this fascinating?"
             assert _clean_ocr_text("Shorekeeper Lord Arbiter", prot_terms) == "Shorekeeper Lord Arbiter"
 
-            class _FakeHtmlResp:
-                status_code = 200
-                content = b"<!DOCTYPE html><html><body>Sign in</body></html>"
+            empty_res = gm.sync_from_local("")
+            assert empty_res.ok is False and empty_res.used_fallback is True
+            assert snap_path.read_bytes() == before_bytes
+            assert gm.info()["concept_count"] == static_info["concept_count"]
 
-            class _FakeSession:
-                def get(self, *_args, **_kwargs):
-                    return _FakeHtmlResp()
-
-            fail_res = gm.sync_from_drive(
-                "https://docs.google.com/spreadsheets/d/AbCdEfGhIjKlMnOpQrStUvWxYz12345/edit",
-                session=_FakeSession(),
-            )
-            assert fail_res.ok is False and fail_res.used_fallback is True
+            missing_res = gm.sync_from_local(tmp_root / "missing_glossary.xlsx")
+            assert missing_res.ok is False and missing_res.used_fallback is True
             assert snap_path.read_bytes() == before_bytes
             assert gm.info()["concept_count"] == static_info["concept_count"]
 

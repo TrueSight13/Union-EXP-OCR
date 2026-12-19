@@ -176,6 +176,7 @@ class LivePreviewWidget(QWidget):
     exclude_rois_changed = pyqtSignal(object)
     clear_all_requested = pyqtSignal()
     draw_mode_requested = pyqtSignal()
+    draw_mode_ended = pyqtSignal()
     fullscreen_toggle_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
@@ -362,6 +363,7 @@ class LivePreviewWidget(QWidget):
             and self._saved_fullscreen_rois is None
         ):
             return False
+        was_draw_mode = self._force_draw_target is not None or self._drag_mode == "draw"
         if (
             self._is_dragging
             and self._drag_mode != "draw"
@@ -389,6 +391,8 @@ class LivePreviewWidget(QWidget):
         self._drag_orig_roi = None
         self._sync_cursor_to_mouse()
         self.update()
+        if was_draw_mode:
+            self.draw_mode_ended.emit()
         return True
 
     def _tr(self, key: str) -> str:
@@ -923,6 +927,7 @@ class LivePreviewWidget(QWidget):
 
             emit_exclude = False
             emit_roi = False
+            emit_draw_ended = False
 
             if mode == "draw":
                 self._force_draw_target = None
@@ -949,6 +954,8 @@ class LivePreviewWidget(QWidget):
                     self._rois_monitor = list(self._saved_fullscreen_rois)
                     self._fullscreen_roi_locked = True
                     self._saved_fullscreen_rois = None
+                if not emit_roi and not emit_exclude:
+                    emit_draw_ended = True
             elif mode is not None and orig_roi is not None:
                 self._apply_roi_drag(end_px)
                 if target == "exclude" and 0 <= idx < len(self._exclude_rois):
@@ -972,6 +979,8 @@ class LivePreviewWidget(QWidget):
                 self.exclude_rois_changed.emit(list(self._exclude_rois))
             if emit_roi:
                 self.rois_changed.emit(list(self._rois_monitor))
+            if emit_draw_ended:
+                self.draw_mode_ended.emit()
 
             self._update_hover_cursor(event.position())
             self.update()
